@@ -1,3 +1,4 @@
+import dev.astriavr.player.ControllerMapping;
 import dev.astriavr.player.GamepadState;
 import dev.astriavr.player.GamepadState.Action;
 import dev.astriavr.player.Optics;
@@ -28,6 +29,59 @@ public class ControllerChecks {
         near(-matrix[6], x, .0001, name + " x");
         near(-matrix[7], y, .0001, name + " y");
         near(-matrix[8], z, .0001, name + " z");
+    }
+
+    private static void same(Object got, Object expected, String name) {
+        checks++;
+        if (got == null ? expected != null : !got.equals(expected))
+            throw new AssertionError(name + ": expected " + expected + ", got " + got);
+    }
+    private static void mappingChecks() {
+        ControllerMapping m = new ControllerMapping();
+        same(m.profile(), ControllerMapping.Profile.CINEMA, "new install uses Cine comodo");
+        same(m.actionFor(ControllerMapping.BUTTON_R1), Action.PLAY_PAUSE, "trigger (R1) plays");
+        same(m.actionFor(ControllerMapping.BUTTON_L2), Action.PLAY_PAUSE, "trigger (L2) plays");
+        same(m.actionFor(ControllerMapping.DPAD_LEFT), Action.SEEK_BACK, "joystick left seeks back");
+        same(m.actionFor(ControllerMapping.DPAD_UP), Action.VOLUME_UP, "joystick up raises volume");
+        same(m.stickLooks(), false, "cinema joystick acts as D-pad");
+        same(m.actionFor(ControllerMapping.MEDIA_NEXT), null, "KEY codes unused in GAME profile");
+        // Every profile gives every MOCUTE action-carrying button something, and no code to two actions by construction.
+        for (ControllerMapping.Profile p : ControllerMapping.Profile.values()) {
+            m.selectProfile(p);
+            same(m.isCustomized(), false, p + " fresh");
+            same(m.actionFor(ControllerMapping.Physical.TRIGGER), Action.PLAY_PAUSE, p + " trigger = play/pause");
+            same(m.actionFor(ControllerMapping.Physical.BACK), Action.BACK, p + " back = back");
+            same(m.parse(m.serialize()).serialize(), m.serialize(), p + " round trip");
+        }
+        m.selectProfile(ControllerMapping.Profile.MOCUTE_VR);
+        same(m.actionFor(ControllerMapping.VOLUME_DOWN), Action.VOLUME_DOWN, "KEY: A (vol-) lowers volume");
+        same(m.actionFor(ControllerMapping.MEDIA_FAST_FORWARD), Action.SEEK_FORWARD, "KEY: FF seeks");
+        same(m.actionFor(ControllerMapping.MEDIA_PLAY_PAUSE), Action.PLAY_PAUSE, "KEY: play/pause");
+        same(m.actionFor(ControllerMapping.BUTTON_A), null, "KEY profile ignores GAME codes");
+        // Assign, conflict, clear, persistence, fallback.
+        m.selectProfile(ControllerMapping.Profile.CINEMA);
+        same(m.assign(Action.SPEED_UP, ControllerMapping.BUTTON_A), Action.RECENTER, "conflict reports old action");
+        same(m.actionFor(ControllerMapping.BUTTON_A), Action.SPEED_UP, "button moved");
+        same(m.buttonsFor(Action.RECENTER).size(), 0, "old action lost that button");
+        same(m.actionFor(ControllerMapping.BUTTON_B), Action.TOGGLE_CONTROLS, "untouched buttons keep profile");
+        same(m.assign(Action.SPEED_UP, ControllerMapping.BUTTON_A), null, "same assignment is no conflict");
+        m.clear(Action.PLAY_PAUSE);
+        same(m.actionFor(ControllerMapping.BUTTON_R1), null, "cleared trigger");
+        same(m.buttonsFor(Action.PLAY_PAUSE).size(), 0, "action has no button");
+        m.setStickLooks(true);
+        ControllerMapping back = ControllerMapping.parse(m.serialize());
+        same(back.serialize(), m.serialize(), "custom round trip");
+        same(back.actionFor(ControllerMapping.BUTTON_A), Action.SPEED_UP, "custom persists");
+        same(back.actionFor(ControllerMapping.BUTTON_R2), null, "cleared persists");
+        same(back.stickLooks(), true, "stick override persists");
+        same(back.isCustomized(), true, "customized flag");
+        back.reset();
+        same(back.profile(), ControllerMapping.Profile.CINEMA, "factory reset profile");
+        same(back.actionFor(ControllerMapping.BUTTON_A), Action.RECENTER, "factory reset buttons");
+        same(back.isCustomized(), false, "factory reset clears changes");
+        same(ControllerMapping.parse("garbage;;x=y").profile(), ControllerMapping.Profile.CINEMA, "bad text -> default");
+        same(ControllerMapping.parse("v2;profile=NOPE;96=NOPE;97=RECENTER").actionFor(97), Action.RECENTER, "unknown names ignored");
+        for (Action a : Action.values()) same(a.ordinal() < 31, true, a + " fits an int bit mask");
     }
 
     public static void main(String[] args) {
@@ -277,6 +331,7 @@ public class ControllerChecks {
         for (int i = 0; i < 120; i++) fast.move(90f/120, 0);
         equalPose(snapshot(slow), snapshot(fast), "rate independent of refresh rate");
         forward(fast, 1,0,0, "90 degrees per second");
-        System.out.println("PASS: " + checks + " controller state / dead zone / IPD / gyro-toggle checks");
+        mappingChecks();
+        System.out.println("PASS: " + checks + " controller state / dead zone / IPD / gyro-toggle / mapping checks");
     }
 }

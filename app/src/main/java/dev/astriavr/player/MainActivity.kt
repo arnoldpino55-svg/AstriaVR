@@ -76,6 +76,7 @@ class MainActivity : Activity() {
     private val compensationPrefs by lazy { getSharedPreferences("lens-compensation-by-band", MODE_PRIVATE) }
     private lateinit var tracker: HeadTracker
     private lateinit var gamepad: GamepadInput
+    private lateinit var controllerMapping: ControllerMapping
     private lateinit var vrView: VrView
     private lateinit var flatVideo: FlatVideoView
     private var ordinaryVideo = false
@@ -299,11 +300,15 @@ class MainActivity : Activity() {
             }
         }
 
+        controllerMapping = ControllerMapping.parse(prefs.getString(CONTROLLER_MAPPING_KEY, null))
+        // The default MOCUTE profile uses the joystick for playback, so a new install looks around with the head.
+        if (!prefs.contains(CONTROLLER_MAPPING_KEY) && !prefs.contains("gyro_enabled") && !controllerMapping.stickLooks())
+            prefs.edit().putBoolean("gyro_enabled", true).apply()
         tracker = HeadTracker(this) { windowManager.defaultDisplay.rotation }
         tracker.setGyroEnabled(prefs.getBoolean("gyro_enabled", false))
         gamepad = GamepadInput(this, ::onControllerAction, { yaw, pitch ->
             if (!ordinaryVideo) { beginControllerUse(); tracker.moveView(yaw, pitch) }
-        }, ::adjustFromController, { speedIndex }, { playlistInput.clear(); syncBackCallback() })
+        }, ::adjustFromController, { speedIndex }, { playlistInput.clear(); syncBackCallback() }, { controllerMapping })
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         vrView = VrView(this, tracker).apply {
             vrRenderer.settings = settings
@@ -695,6 +700,26 @@ class MainActivity : Activity() {
         showSettingsDialog(ConfirmationDialog(this, title, message, actionLabel, action))
     }
 
+    private fun saveControllerMapping() {
+        prefs.edit().putString(CONTROLLER_MAPPING_KEY, controllerMapping.serialize()).apply()
+        gamepad.clearInput()
+    }
+
+    private fun showControllerSetup() {
+        showSettingsDialog(ControllerSetupDialog(this, controllerMapping, { profileChanged ->
+            saveControllerMapping()
+            if (profileChanged && !controllerMapping.stickLooks() && !tracker.gyroEnabled) {
+                tracker.setGyroEnabled(true)
+                prefs.edit().putBoolean("gyro_enabled", true).apply()
+                notifyUser(AppText.GYRO_ON_FOR_PROFILE.text())
+                updateStatus()
+            }
+        }, {
+            controllerMapping.reset(); saveControllerMapping()
+            handler.post { showControllerSetup() }
+        }))
+    }
+
     private fun showSettingsDialog(dialog: SettingsDialog) {
         if (confirmationDialog?.isShowing == true || isFinishing || isDestroyed) return
         confirmationDialog = dialog
@@ -1008,6 +1033,15 @@ class MainActivity : Activity() {
             }
         }, LinearLayout.LayoutParams(dp(156), dp(40)))
         left.addView(languageSettingsCard, 1, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        val controllerCard = row().apply {
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = UiStyle.shape(this@MainActivity, UiStyle.SURFACE, 18)
+        }
+        controllerCard.addView(label(AppText.CONTROLLER_SECTION.text() + " · MOCUTE", 14f).apply {
+            setTypeface(typeface, Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(6) })
+        controllerCard.addView(button(AppText.CONTROLLER_SETUP.text()) { showControllerSetup() }, LinearLayout.LayoutParams(dp(156), dp(40)))
+        left.addView(controllerCard, 2, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         val display = card(right, AppText.SCREEN_CALIBRATION.text(), AppText.CENTER_THE_CIRCULAR_VIEWS_USING_THE.text())
         doubleLensOptions.add(display)
         screenInfo = label("", 11f).apply { setTextColor(UiStyle.MUTED); setLineSpacing(dp(1).toFloat(), 1f) }
@@ -1986,6 +2020,16 @@ class MainActivity : Activity() {
             GamepadState.Action.FOV_DOWN, GamepadState.Action.FOV_UP -> {
                 changeFov(if (action == GamepadState.Action.FOV_DOWN) -1 else 1)
             }
+            GamepadState.Action.TOGGLE_CONTROLS -> showControls(!controlsVisible)
+            GamepadState.Action.SPEED_MENU -> showSpeedMenu()
+            GamepadState.Action.OPTICS_MENU -> showOpticsMenu()
+            GamepadState.Action.NEXT_VIDEO -> playAdjacent(1)
+            GamepadState.Action.PREVIOUS_VIDEO -> playAdjacent(-1)
+            GamepadState.Action.OPEN_PLAYLIST -> toggleVrPlaylist()
+            GamepadState.Action.OPEN_SETTINGS -> openSettingsPage()
+            GamepadState.Action.BACK -> handleBack()
+            GamepadState.Action.TOGGLE_VIEW_MODE -> setViewingMode(if (settings.phoneMode) 0 else 1)
+            GamepadState.Action.CONTROLLER_SETUP -> showControllerSetup()
         }
     }
 
@@ -2107,7 +2151,8 @@ class MainActivity : Activity() {
             if (ordinaryVideo && (event.isFromSource(InputDevice.SOURCE_GAMEPAD) ||
                     event.isFromSource(InputDevice.SOURCE_JOYSTICK) ||
                     event.device?.let { it.supportsSource(InputDevice.SOURCE_GAMEPAD) || it.supportsSource(InputDevice.SOURCE_JOYSTICK) } == true)) return true
-            if (playlistInput.handleKey(event, !ordinaryVideo && !settingsOpen && !playlistOpen && !settings.phoneMode)) return true
+            if (playlistInput.handleKey(event, !ordinaryVideo && !settingsOpen && !playlistOpen && !settings.phoneMode &&
+                    (playlistInput.open || !gamepad.mapsKey(event)))) return true
             if (!settingsOpen && !playlistOpen && !playlistInput.open && gamepad.handleKey(event)) return true
         }
         return super.dispatchKeyEvent(event)
@@ -2341,7 +2386,7 @@ class MainActivity : Activity() {
         else String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
     }
 
-    companion object { private const val OPEN_VIDEO = 10; private const val ADD_VIDEOS = 11 }
+    companion object { private const val OPEN_VIDEO = 10; private const val ADD_VIDEOS = 11; private const val CONTROLLER_MAPPING_KEY = "controller_mapping_v2" }
 }
 
 

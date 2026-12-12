@@ -2,7 +2,9 @@ package dev.astriavr.player;
 
 /** One controller's input state. D-pad key/hat duplicates and OS key repeats fire only once. */
 public final class GamepadState {
-    public enum Action { SEEK_BACK, SEEK_FORWARD, PLAY_PAUSE, RECENTER, TOGGLE_GYRO, SPEED_DOWN, SPEED_UP, VOLUME_DOWN, VOLUME_UP, FOV_DOWN, FOV_UP, IPD_DOWN, IPD_UP, SPEED_RESET }
+    public enum Action { SEEK_BACK, SEEK_FORWARD, PLAY_PAUSE, RECENTER, TOGGLE_GYRO, SPEED_DOWN, SPEED_UP, VOLUME_DOWN, VOLUME_UP, FOV_DOWN, FOV_UP, IPD_DOWN, IPD_UP, SPEED_RESET,
+        TOGGLE_CONTROLS, SPEED_MENU, OPTICS_MENU, NEXT_VIDEO, PREVIOUS_VIDEO, OPEN_PLAYLIST, OPEN_SETTINGS, BACK,
+        TOGGLE_VIEW_MODE, CONTROLLER_SETUP }
     public static final float RIGHT_DEAD_ZONE = .40f;
     private int heldKeys;
     private int heldHat;

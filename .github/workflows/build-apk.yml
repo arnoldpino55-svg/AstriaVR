@@ -34,6 +34,7 @@ jobs:
           S=app/src/main/java/dev/astriavr/player
           javac -encoding UTF-8 -d build-checks $S/Optics.java $S/FovTransition.java $S/PoseMath.java \
             $S/ViewOrientation.java $S/GamepadState.java $S/PlaybackTuning.java $S/SeekAcceleration.java \
+            $S/AppText.java $S/ControllerMapping.java \
             tests/TransitionChecks.java tests/GeometryChecks.java tests/ControllerChecks.java
           java -cp build-checks ControllerChecks
           javac -encoding UTF-8 -d build-checks $S/AppText.java $S/VideoProjection.java tests/LanguageChecks.java
