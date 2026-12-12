@@ -9,6 +9,11 @@ import java.util.regex.Pattern;
 public final class VideoProjection {
     private VideoProjection() {}
     public static final int FISHEYE_180 = 181, STEREO_FISHEYE_180 = 182, CUBEMAP = 361, EAC = 362;
+    /** Flat virtual screens inside VR: fixed to the view, fixed in the room, and their large curved cinema versions. */
+    public static final int FLAT_HEAD = 401, FLAT_WORLD = 402, CINEMA_WORLD = 403, CINEMA_HEAD = 404;
+    public static boolean isFlat(int projection) { return projection >= FLAT_HEAD && projection <= CINEMA_HEAD; }
+    public static boolean isCinema(int projection) { return projection == CINEMA_WORLD || projection == CINEMA_HEAD; }
+    public static boolean isHeadLocked(int projection) { return projection == FLAT_HEAD || projection == CINEMA_HEAD; }
     public static boolean isFisheye(int projection) {
         return projection == FISHEYE_180 || projection == STEREO_FISHEYE_180;
     }
@@ -22,7 +27,7 @@ public final class VideoProjection {
     }
     public static boolean valid(int projection) {
         return projection == 0 || projection == 180 || projection == 360
-            || isFisheye(projection) || projection == CUBEMAP || projection == EAC;
+            || isFisheye(projection) || projection == CUBEMAP || projection == EAC || isFlat(projection);
     }
     public static int degrees(int projection) {
         return projection == 360 || projection == CUBEMAP || projection == EAC ? 360 : 180;
@@ -32,6 +37,10 @@ public final class VideoProjection {
             case FISHEYE_180: return AppText.MONO_FISHEYE.text();
             case STEREO_FISHEYE_180: return AppText.STEREO_FISHEYE.text();
             case CUBEMAP: return "Cubemap 3×2";
+            case FLAT_HEAD: return AppText.FLAT_SCREEN.text();
+            case FLAT_WORLD: return AppText.FLAT_SCREEN_3D.text();
+            case CINEMA_WORLD: return AppText.CINEMA_SCREEN.text();
+            case CINEMA_HEAD: return AppText.CINEMA_SCREEN_FIXED.text();
             case EAC: return AppText.EAC_CUBEMAP.text();
             case 360: return AppText.EQUIRECTANGULAR.text();
             case 180: return AppText.EQUIRECTANGULAR_279.text();
@@ -44,7 +53,7 @@ public final class VideoProjection {
 
     /** An unplayed ordinary file must not be cropped using the legacy VR180 fallback. */
     public static boolean isOrdinaryCover(int layout, int projection, String name, int width, int height) {
-        if (isFlatCover(layout, projection)) return true;
+        if (isFlatCover(layout, projection) || isFlat(projection)) return true;
         if (projection != 0 || layout == 0 || layout == 1) return false;
         return !isVrVideo(name, false, -1, width, height, 1f);
     }
@@ -150,6 +159,14 @@ public final class VideoProjection {
         double ratio = width > 0 && height > 0 && Float.isFinite(pixelRatio) && pixelRatio > 0
             ? width * (double) pixelRatio / height : 0;
         if (degrees == FISHEYE_180) return new Selection(degrees, 2, reason);
+        if (isFlat(degrees)) {
+            if (degrees != FLAT_WORLD) return new Selection(degrees, 2, reason);
+            int namedStereo = namedLayout(name);
+            layout = requestedLayout == 0 || requestedLayout == 1 ? requestedLayout
+                : metadataLayout == 0 || metadataLayout == 1 ? metadataLayout
+                : namedStereo == 0 || namedStereo == 1 ? namedStereo : ratio > 0 && ratio < 1 ? 1 : 0;
+            return new Selection(degrees, layout, reason);
+        }
         if (degrees == STEREO_FISHEYE_180) {
             // A mono container flag must not collapse two lens images into the same eye.
             // Explicit SBS/TB wins, then stereo metadata, filename, and finally aspect ratio.

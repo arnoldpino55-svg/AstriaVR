@@ -38,6 +38,8 @@ jobs:
           java -cp build-checks ControllerChecks
           javac -encoding UTF-8 -d build-checks $S/AppText.java $S/VideoProjection.java tests/LanguageChecks.java
           java -cp build-checks LanguageChecks
+          javac -encoding UTF-8 -d build-checks $S/OpticsModes.java tests/OpticsModeChecks.java -cp build-checks
+          java -cp build-checks OpticsModeChecks
 
       - name: Compilar APK debug
         run: ./gradlew :app:assembleDebug --stacktrace

@@ -245,6 +245,9 @@ class VrRenderer(
     private var uPhoneMode = 0
     private var uPhoneWarp = 0
     private var uPhoneEllipse = 0
+    private var uScreen = 0
+    private var uScreenHeadLocked = 0
+    private var uEyeOffset = 0
     private var phoneWarp = Optics.phoneWarp(16, 9, 90, 100)
     private var phoneViewport = Optics.PhoneViewport(0, 0, false)
 
@@ -277,6 +280,9 @@ class VrRenderer(
             uPhoneMode = GLES20.glGetUniformLocation(program, "uPhoneMode")
             uPhoneWarp = GLES20.glGetUniformLocation(program, "uPhoneWarp")
             uPhoneEllipse = GLES20.glGetUniformLocation(program, "uPhoneEllipse")
+            uScreen = GLES20.glGetUniformLocation(program, "uScreen")
+            uScreenHeadLocked = GLES20.glGetUniformLocation(program, "uScreenHeadLocked")
+            uEyeOffset = GLES20.glGetUniformLocation(program, "uEyeOffset")
             val ids = IntArray(1)
             GLES20.glGenTextures(1, ids, 0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, ids[0])
@@ -363,8 +369,16 @@ class VrRenderer(
             VideoProjection.FISHEYE_180, VideoProjection.STEREO_FISHEYE_180 -> 1
             VideoProjection.CUBEMAP -> 2
             VideoProjection.EAC -> 3
+            VideoProjection.FLAT_HEAD, VideoProjection.FLAT_WORLD, VideoProjection.CINEMA_WORLD, VideoProjection.CINEMA_HEAD -> 4
             else -> 0
         })
+        val flat = VideoProjection.isFlat(currentSettings.sourceProjection)
+        if (flat) {
+            val screen = OpticsModes.screen(currentSettings.sourceProjection, currentSettings.layout,
+                videoWidth, videoHeight)
+            GLES20.glUniform4fv(uScreen, 1, screen, 0)
+            GLES20.glUniform1f(uScreenHeadLocked, if (VideoProjection.isHeadLocked(currentSettings.sourceProjection)) 1f else 0f)
+        }
         GLES20.glUniform1f(uPhoneMode, if (currentSettings.phoneMode) 1f else 0f)
         GLES20.glUniform3fv(uPhoneWarp, 1, phoneWarp, 0)
         GLES20.glUniform1f(uPhoneEllipse, phoneWarp[3])
@@ -375,6 +389,9 @@ class VrRenderer(
             else GLES20.glViewport(if (eye == 0) opticalLayout.leftX else opticalLayout.rightX,
                 opticalLayout.y, opticalLayout.eyeWidth, opticalLayout.eyeHeight)
             GLES20.glUniform4fv(uEyeRect, 1, eyeRects[eye], 0)
+            // Flat screens get real parallax: each eye looks from its own position, IPD apart.
+            GLES20.glUniform1f(uEyeOffset, if (!flat || currentSettings.phoneMode) 0f
+                else (if (eye == 0) -0.5f else 0.5f) * currentSettings.ipdCm / 100f)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         }
         GLES20.glDisableVertexAttribArray(aPosition)
@@ -456,6 +473,9 @@ class VrRenderer(
             uniform float uPhoneMode;
             uniform vec3 uPhoneWarp; // rectangle plane extents, dynamic Panini d (hard compression)
             uniform float uPhoneEllipse; // relaxed superellipse boundary, no combined projection
+            uniform vec4 uScreen; // flat screen: half width (arc when curved), half height, distance, curved
+            uniform float uScreenHeadLocked;
+            uniform float uEyeOffset; // metres along the head's x axis
             varying vec2 vPosition;
             const float PI = 3.141592653589793;
             // Source atlas coordinates are calculated top-down, then converted to texture UV.
@@ -523,8 +543,36 @@ class VrRenderer(
                     float theta = mix(atan(radius * uProjection.x), radius * uProjection.y, uProjection.z);
                     ray = vec3(vPosition * (sin(theta) / max(radius, 0.000001)), -cos(theta));
                 }
-                vec3 direction = normalize(uPose * ray);
                 vec2 uv;
+                if (uSourceProjection == 4) {
+                    // Virtual screen in a dark room, fixed to the view or to the room (recentered by A).
+                    bool headLocked = uScreenHeadLocked > 0.5;
+                    vec3 d = headLocked ? normalize(ray) : normalize(uPose * ray);
+                    vec3 o = headLocked ? vec3(uEyeOffset, 0.0, 0.0) : uPose * vec3(uEyeOffset, 0.0, 0.0);
+                    vec3 room = vec3(0.012, 0.014, 0.02) * (1.0 + 0.6 * clamp(d.y + 0.2, 0.0, 1.0));
+                    vec3 p;
+                    if (uScreen.w > 0.5) {
+                        // Slightly curved cinema: a cylinder of radius uScreen.z around the viewer.
+                        float a = dot(d.xz, d.xz);
+                        float b = dot(o.xz, d.xz);
+                        float c = dot(o.xz, o.xz) - uScreen.z * uScreen.z;
+                        float t = (-b + sqrt(max(b * b - a * c, 0.0))) / max(a, 0.000001);
+                        p = o + d * t;
+                        if (p.z > 0.0) { gl_FragColor = vec4(room, 1.0); return; }
+                        uv = vec2(atan(p.x, -p.z) * uScreen.z / uScreen.x, p.y / uScreen.y) * 0.5 + 0.5;
+                    } else {
+                        if (d.z > -0.0001) { gl_FragColor = vec4(room, 1.0); return; }
+                        p = o + d * ((-uScreen.z - o.z) / d.z);
+                        uv = vec2(p.x / uScreen.x, p.y / uScreen.y) * 0.5 + 0.5;
+                    }
+                    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+                        // A faint glow around the screen edge, like light spilling into the room.
+                        vec2 outside = max(max(-uv, uv - 1.0), 0.0);
+                        float glow = exp(-length(outside) * 18.0) * 0.06;
+                        gl_FragColor = vec4(room + vec3(glow), 1.0); return;
+                    }
+                } else {
+                vec3 direction = normalize(uPose * ray);
                 if (uSourceProjection == 1) {
                     if (direction.z > 0.0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
                     // Each eye's equidistant circle covers 180 degrees; SBS/TB is split by uEyeRect.
@@ -538,6 +586,7 @@ class VrRenderer(
                     float yaw = atan(direction.x, -direction.z);
                     if (abs(yaw) > uLongitudeSpan * 0.5) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
                     uv = vec2(yaw / uLongitudeSpan + 0.5, asin(clamp(direction.y, -1.0, 1.0)) / PI + 0.5);
+                }
                 }
                 vec3 color;
                 if (uHasFrame < 0.5) {

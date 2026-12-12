@@ -332,7 +332,10 @@ public enum AppText {
     OPTICS_FISHEYE_V("垂直鱼眼", "Vertical fisheye", "Ojo de pez vertical"),
     OPTICS_CINEMA("影院模式", "Cinema mode", "Modo cine"),
     OPTICS_CINEMA_FIXED("影院模式（固定位置）", "Cinema mode (fixed position)", "Modo cine (posición fija)"),
-    OPTICS_COMING_NEXT_STAGE("“{0}”将在第 2 阶段推出。目前使用普通视频。", "“{0}” arrives in stage 2. Standard video is used for now.", "«{0}» llega en la etapa 2. Por ahora se usa el video estándar.");
+    FLAT_SCREEN("平面屏幕", "Flat screen", "Pantalla plana"),
+    FLAT_SCREEN_3D("3D 平面屏幕", "3D flat screen", "Pantalla plana 3D"),
+    CINEMA_SCREEN("影院屏幕", "Cinema screen", "Pantalla de cine"),
+    CINEMA_SCREEN_FIXED("影院屏幕（跟随视线）", "Cinema screen (follows view)", "Pantalla de cine (sigue la vista)");
 
     public static final int ZH = 0, EN = 1, ES = 2;
     private static volatile int language = ES;

@@ -2018,34 +2018,23 @@ class MainActivity : Activity() {
             AppText.OPTICS_CINEMA, AppText.OPTICS_CINEMA_FIXED).map { it.text() }
 
     private fun showOpticsMenu() {
-        val last = prefs.getInt("last_optics_index", 1).coerceIn(0, opticsOptions.size - 1)
+        val current = if (ordinaryVideo) -1 else OpticsModes.index(projectionMode, layoutMode)
+        val last = if (current >= 0) current else prefs.getInt("last_optics_index", 1).coerceIn(0, opticsOptions.size - 1)
         chooseSetting(AppText.OPTICS_MENU_TITLE.text(), opticsOptions, last) { choice ->
             prefs.edit().putInt("last_optics_index", choice).apply()
             applyOpticsMode(choice)
         }
     }
 
-    /** Etapa 1: las opciones de pantalla plana dentro de las gafas llegan en la etapa 2. */
+    /** Each option is a saved projection + layout pair; flat screens (1, 3, 5, 9, 10) are drawn by VrRenderer. */
     private fun applyOpticsMode(index: Int) {
-        fun useVr(projection: Int, layout: Int) {
-            projectionMode = projection
-            layoutMode = layout
-            saveProjectionChoice()
-            if (ordinaryVideo) setViewingMode(if (settings.phoneMode) 1 else 0)
-            updateSettings(); updateStatus()
-            stereoHint.showValue(opticsOptions[index])
-        }
-        when (index) {
-            1 -> useVr(360, 2)                                  // Esférico (360°, mono)
-            3 -> useVr(180, 0)                                  // Estereoscópico horizontal (180°)
-            5 -> useVr(180, 1)                                  // Estereoscópico vertical (180°)
-            6 -> useVr(VideoProjection.STEREO_FISHEYE_180, 0)   // Ojo de pez horizontal
-            7 -> useVr(VideoProjection.STEREO_FISHEYE_180, 1)   // Ojo de pez vertical
-            else -> {                                           // 0, 2, 4, 8, 9: pantalla plana (etapa 2)
-                notifyUser(AppText.OPTICS_COMING_NEXT_STAGE.text(opticsOptions[index]), Toast.LENGTH_LONG)
-                setViewingMode(2)
-            }
-        }
+        projectionMode = OpticsModes.projection(index)
+        layoutMode = OpticsModes.layout(index)
+        saveProjectionChoice()
+        if (ordinaryVideo) setViewingMode(if (settings.phoneMode) 1 else 0)
+        if (VideoProjection.isFlat(projectionMode) && !VideoProjection.isHeadLocked(projectionMode)) tracker.recenter()
+        updateSettings(); updateStatus()
+        stereoHint.showValue(opticsOptions[index])
     }
 
     private fun changeFov(direction: Int) {
