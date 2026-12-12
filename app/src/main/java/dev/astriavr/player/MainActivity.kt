@@ -231,7 +231,7 @@ class MainActivity : Activity() {
             // Restore only a recreated Activity, never autoplay on a fresh launch.
             savedInstanceState?.getString("session_uri")?.let {
                 speedIndex = savedInstanceState.getInt("session_speed", PlaybackTuning.DEFAULT_SPEED)
-                    .coerceIn(0, 6)
+                    .coerceIn(0, PlaybackTuning.speedCount() - 1)
                 if (savedInstanceState.getBoolean("language_changed") && !savedInstanceState.getBoolean("session_loading"))
                     restoredLanguagePosition = savedInstanceState.getLong("session_position")
                 openSource(Uri.parse(it), if (savedInstanceState.getBoolean("session_loading")) null else savedInstanceState.getLong("session_position"),
@@ -449,6 +449,7 @@ class MainActivity : Activity() {
             flatVideo.resetTransform()
             stereoHint.showValue(AppText.VIEW_RESET.text())
         }
+        topAction("optics", "Óptica", ::showOpticsMenu)
         topAction("settings", AppText.SETTINGS.text(), ::openSettingsPage)
         topAction("playlist", AppText.PLAYLIST.text(), ::openPlaylistPage)
         topBar.addView(logoView, LinearLayout.LayoutParams(dp(156), dp(48)))
@@ -527,6 +528,7 @@ class MainActivity : Activity() {
         }
         ipdText = tuningGroup(AppText.IPD_CM.text(), { changeIpd(-1) }, { changeIpd(1) }, { ipdGroup = it })
         speedText = tuningGroup(AppText.PLAYBACK_SPEED.text(), { changeSpeed(-1) }, { changeSpeed(1) })
+        speedText.setOnClickListener { showSpeedMenu() }
         opticsText = tuningGroup(AppText.FIELD_OF_VIEW.text(), { changeFov(-1) }, { changeFov(1) }, { opticsGroup = it })
         tuningScroll = android.widget.HorizontalScrollView(this).apply {
             isFillViewport = false
@@ -1998,6 +2000,59 @@ class MainActivity : Activity() {
         player?.setPlaybackSpeed(PlaybackTuning.speed(speedIndex))
         stereoHint.showValue(AppText.SPEED_X.text(PlaybackTuning.speed(speedIndex)))
         updateStatus()
+    }
+
+    private fun showSpeedMenu() {
+        chooseSetting("Velocidad de reproducción", PlaybackTuning.SPEED_LABELS.toList(), speedIndex) { choice ->
+            speedIndex = choice.coerceIn(0, PlaybackTuning.speedCount() - 1)
+            player?.setPlaybackSpeed(PlaybackTuning.speed(speedIndex))
+            stereoHint.showValue(AppText.SPEED_X.text(PlaybackTuning.speed(speedIndex)))
+            updateStatus()
+        }
+    }
+
+    private val opticsOptions = listOf(
+        "Desactivar",
+        "Esférico",
+        "Estereoscópico horizontal",
+        "Estereoscópico horizontal (180°)",
+        "Estereoscópico vertical",
+        "Estereoscópico vertical (180°)",
+        "Ojo de pez horizontal",
+        "Ojo de pez vertical",
+        "Modo cine",
+        "Modo cine (posición fija)"
+    )
+
+    private fun showOpticsMenu() {
+        val last = prefs.getInt("last_optics_index", 1).coerceIn(0, opticsOptions.size - 1)
+        chooseSetting("Tipo de óptica", opticsOptions, last) { choice ->
+            prefs.edit().putInt("last_optics_index", choice).apply()
+            applyOpticsMode(choice)
+        }
+    }
+
+    /** Etapa 1: las opciones de pantalla plana dentro de las gafas llegan en la etapa 2. */
+    private fun applyOpticsMode(index: Int) {
+        fun useVr(projection: Int, layout: Int) {
+            projectionMode = projection
+            layoutMode = layout
+            saveProjectionChoice()
+            if (ordinaryVideo) setViewingMode(if (settings.phoneMode) 1 else 0)
+            updateSettings(); updateStatus()
+            stereoHint.showValue(opticsOptions[index])
+        }
+        when (index) {
+            1 -> useVr(360, 2)                                  // Esférico (360°, mono)
+            3 -> useVr(180, 0)                                  // Estereoscópico horizontal (180°)
+            5 -> useVr(180, 1)                                  // Estereoscópico vertical (180°)
+            6 -> useVr(VideoProjection.STEREO_FISHEYE_180, 0)   // Ojo de pez horizontal
+            7 -> useVr(VideoProjection.STEREO_FISHEYE_180, 1)   // Ojo de pez vertical
+            else -> {                                           // 0, 2, 4, 8, 9: pantalla plana (etapa 2)
+                notifyUser("«" + opticsOptions[index] + "» llega en la etapa 2. Por ahora se usa el video estándar.", Toast.LENGTH_LONG)
+                setViewingMode(2)
+            }
+        }
     }
 
     private fun changeFov(direction: Int) {

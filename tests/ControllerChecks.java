@@ -154,12 +154,12 @@ public class ControllerChecks {
         near(pad.isMoving() ? 1 : 0, 0, 0, "invalid right axis stopped");
         pad.rightStick(1, 0); pad.clear();
         near(pad.isMoving() ? 1 : 0, 0, 0, "disconnect stops both sticks");
-        float[] speeds = {.2f, .5f, .8f, 1, 1.2f, 1.5f, 2};
+        float[] speeds = {.25f, .5f, .75f, 1, 1.25f, 1.5f, 1.75f, 2, 2.5f, 3};
         near(PlaybackTuning.speed(PlaybackTuning.DEFAULT_SPEED), 1, 0, "default normal speed");
         for (int i = 0; i < speeds.length; i++) {
             near(PlaybackTuning.speed(i), speeds[i], 0, "speed tier");
             near(PlaybackTuning.stepSpeed(i, -1), Math.max(0, i-1), 0, "X slower clamped");
-            near(PlaybackTuning.stepSpeed(i, 1), Math.min(6, i+1), 0, "Y faster clamped");
+            near(PlaybackTuning.stepSpeed(i, 1), Math.min(speeds.length - 1, i+1), 0, "Y faster clamped");
         }
         near(PlaybackTuning.adjustBrightness(.5f, 1, 1), .58, 1e-6, "slow brightness rate");
         near(PlaybackTuning.adjustBrightness(1, 1, 1), 1, 0, "brightness maximum");

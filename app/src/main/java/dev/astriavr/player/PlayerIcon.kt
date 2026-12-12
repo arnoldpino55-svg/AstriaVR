@@ -66,6 +66,11 @@ class PlayerIcon(symbol: String) : Drawable() {
             "refresh" -> { path { arcTo(RectF(4f,4f,20f,20f),-145f,140f,false) }; path { arcTo(RectF(4f,4f,20f,20f),35f,140f,false) }; line(20f,3f,20f,9f,14f,9f,color=accent); line(4f,21f,4f,15f,10f,15f,color=accent) }
             "remove" -> { circle(12f,12f,9f,false,UiStyle.DANGER); line(7f,12f,17f,12f,color=UiStyle.DANGER) }
             "check" -> line(4f,12f,9f,17f,20f,6f,color=accent)
+            "optics" -> {
+                circle(7f,13f,4.2f); circle(17f,13f,4.2f)
+                path(color=accent) { moveTo(11.2f,12.5f); quadTo(12f,11.2f,12.8f,12.5f) }
+                line(2.8f,12f,2f,8f,color=accent); line(21.2f,12f,22f,8f,color=accent)
+            }
         }
     }
     override fun draw(canvas: Canvas) {
