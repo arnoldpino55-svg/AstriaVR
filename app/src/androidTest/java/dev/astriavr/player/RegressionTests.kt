@@ -84,7 +84,7 @@ class RegressionTests : InstrumentationTestCase() {
     }
 
     fun testDefaultLanguageAndSavedChoice() {
-        assertFalse("Fresh settings default to Chinese", AppText.isEnglish())
+        assertTrue("Fresh settings default to Spanish (or Chinese on a Chinese phone)", AppText.isSpanish() || AppText.language() == AppText.ZH)
         AppLanguage.select(context, true)
         AppText.setEnglish(false)
         AppLanguage.load(context)
@@ -93,6 +93,10 @@ class RegressionTests : InstrumentationTestCase() {
         AppText.setEnglish(true)
         AppLanguage.load(context)
         assertFalse("Explicit Chinese selection survives reload", AppText.isEnglish())
+        AppLanguage.select(context, AppText.ES)
+        AppText.setEnglish(true)
+        AppLanguage.load(context)
+        assertTrue("Explicit Spanish selection survives reload", AppText.isSpanish())
     }
 
     fun testLauncherIconIsAdaptiveOnSupportedAndroidVersions() {

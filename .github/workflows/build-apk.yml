@@ -36,6 +36,8 @@ jobs:
             $S/ViewOrientation.java $S/GamepadState.java $S/PlaybackTuning.java $S/SeekAcceleration.java \
             tests/TransitionChecks.java tests/GeometryChecks.java tests/ControllerChecks.java
           java -cp build-checks ControllerChecks
+          javac -encoding UTF-8 -d build-checks $S/AppText.java $S/VideoProjection.java tests/LanguageChecks.java
+          java -cp build-checks LanguageChecks
 
       - name: Compilar APK debug
         run: ./gradlew :app:assembleDebug --stacktrace

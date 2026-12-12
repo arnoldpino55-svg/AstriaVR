@@ -449,7 +449,7 @@ class MainActivity : Activity() {
             flatVideo.resetTransform()
             stereoHint.showValue(AppText.VIEW_RESET.text())
         }
-        topAction("optics", "Óptica", ::showOpticsMenu)
+        topAction("optics", AppText.OPTICS.text(), ::showOpticsMenu)
         topAction("settings", AppText.SETTINGS.text(), ::openSettingsPage)
         topAction("playlist", AppText.PLAYLIST.text(), ::openPlaylistPage)
         topBar.addView(logoView, LinearLayout.LayoutParams(dp(156), dp(48)))
@@ -998,12 +998,13 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(7), dp(12), dp(7))
             background = UiStyle.shape(this@MainActivity, UiStyle.SURFACE, 18)
         }
-        languageSettingsCard.addView(label("语言/Language", 14f).apply {
+        languageSettingsCard.addView(label("Idioma / Language / 语言", 14f).apply {
             setTypeface(typeface, Typeface.BOLD)
         }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(6) })
         languageSettingsCard.addView(button(AppText.LANGUAGE_NAME.text()) {
-            chooseSetting(AppText.LANGUAGE.text(), listOf("简体中文", "English"), if (AppText.isEnglish()) 1 else 0) {
-                changeLanguage(it == 1)
+            val languages = listOf(AppText.ES, AppText.EN, AppText.ZH)
+            chooseSetting(AppText.LANGUAGE.text(), listOf("Español", "English", "简体中文"), languages.indexOf(AppText.language())) {
+                changeLanguage(languages[it])
             }
         }, LinearLayout.LayoutParams(dp(156), dp(40)))
         left.addView(languageSettingsCard, 1, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
@@ -1108,15 +1109,15 @@ class MainActivity : Activity() {
         syncBackCallback()
     }
 
-    private fun changeLanguage(english: Boolean) {
-        if (languageChanging || english == AppText.isEnglish()) return
+    private fun changeLanguage(language: Int) {
+        if (languageChanging || language == AppText.language()) return
         languageChanging = true
         val current = player
         resumeAfterLanguageChange = PlaybackPosition.shouldResume(pendingPlay,
             current?.playWhenReady == true, current?.playbackState == Player.STATE_ENDED)
         languagePositionMs = current?.currentPosition ?: positionMs
         saveSettings()
-        AppLanguage.select(this, english)
+        AppLanguage.select(this, language)
         // Rebuild every native and Canvas label; the saved session keeps the video and position.
         recreate()
     }
@@ -2003,7 +2004,7 @@ class MainActivity : Activity() {
     }
 
     private fun showSpeedMenu() {
-        chooseSetting("Velocidad de reproducción", PlaybackTuning.SPEED_LABELS.toList(), speedIndex) { choice ->
+        chooseSetting(AppText.SPEED_MENU_TITLE.text(), List(PlaybackTuning.speedCount()) { i -> PlaybackTuning.speed(i).toString().removeSuffix(".0").let { (if (AppText.isSpanish()) it.replace('.', ',') else it) + "x" } }, speedIndex) { choice ->
             speedIndex = choice.coerceIn(0, PlaybackTuning.speedCount() - 1)
             player?.setPlaybackSpeed(PlaybackTuning.speed(speedIndex))
             stereoHint.showValue(AppText.SPEED_X.text(PlaybackTuning.speed(speedIndex)))
@@ -2011,22 +2012,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private val opticsOptions = listOf(
-        "Desactivar",
-        "Esférico",
-        "Estereoscópico horizontal",
-        "Estereoscópico horizontal (180°)",
-        "Estereoscópico vertical",
-        "Estereoscópico vertical (180°)",
-        "Ojo de pez horizontal",
-        "Ojo de pez vertical",
-        "Modo cine",
-        "Modo cine (posición fija)"
-    )
+    private val opticsOptions: List<String>
+        get() = listOf(AppText.OPTICS_OFF, AppText.OPTICS_SPHERICAL, AppText.OPTICS_STEREO_H, AppText.OPTICS_STEREO_H_180,
+            AppText.OPTICS_STEREO_V, AppText.OPTICS_STEREO_V_180, AppText.OPTICS_FISHEYE_H, AppText.OPTICS_FISHEYE_V,
+            AppText.OPTICS_CINEMA, AppText.OPTICS_CINEMA_FIXED).map { it.text() }
 
     private fun showOpticsMenu() {
         val last = prefs.getInt("last_optics_index", 1).coerceIn(0, opticsOptions.size - 1)
-        chooseSetting("Tipo de óptica", opticsOptions, last) { choice ->
+        chooseSetting(AppText.OPTICS_MENU_TITLE.text(), opticsOptions, last) { choice ->
             prefs.edit().putInt("last_optics_index", choice).apply()
             applyOpticsMode(choice)
         }
@@ -2049,7 +2042,7 @@ class MainActivity : Activity() {
             6 -> useVr(VideoProjection.STEREO_FISHEYE_180, 0)   // Ojo de pez horizontal
             7 -> useVr(VideoProjection.STEREO_FISHEYE_180, 1)   // Ojo de pez vertical
             else -> {                                           // 0, 2, 4, 8, 9: pantalla plana (etapa 2)
-                notifyUser("«" + opticsOptions[index] + "» llega en la etapa 2. Por ahora se usa el video estándar.", Toast.LENGTH_LONG)
+                notifyUser(AppText.OPTICS_COMING_NEXT_STAGE.text(opticsOptions[index]), Toast.LENGTH_LONG)
                 setViewingMode(2)
             }
         }
