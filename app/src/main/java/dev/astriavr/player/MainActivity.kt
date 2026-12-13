@@ -460,6 +460,7 @@ class MainActivity : Activity() {
         topAction("optics", AppText.OPTICS.text(), ::showOpticsMenu)
         topAction("settings", AppText.SETTINGS.text(), ::openSettingsPage)
         topAction("playlist", AppText.PLAYLIST.text(), ::openPlaylistPage)
+        topAction("web", AppText.WEB_BROWSER.text(), ::openBrowser)
         topBar.addView(logoView, LinearLayout.LayoutParams(dp(156), dp(48)))
         topBar.addView(headings, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(12); marginEnd = dp(12) })
         deviceStatus = DeviceStatusView(this)
@@ -1047,6 +1048,15 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(6) })
         controllerCard.addView(button(AppText.CONTROLLER_SETUP.text()) { showControllerSetup() }, LinearLayout.LayoutParams(dp(156), dp(40)))
         left.addView(controllerCard, 2, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        val browserCard = row().apply {
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = UiStyle.shape(this@MainActivity, UiStyle.SURFACE, 18)
+        }
+        browserCard.addView(label(AppText.WEB_BROWSER.text(), 14f).apply {
+            setTypeface(typeface, Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(6) })
+        browserCard.addView(button(AppText.WEB_OPEN_BROWSER.text()) { openBrowser() }, LinearLayout.LayoutParams(dp(156), dp(40)))
+        left.addView(browserCard, 3, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         val display = card(right, AppText.SCREEN_CALIBRATION.text(), AppText.CENTER_THE_CIRCULAR_VIEWS_USING_THE.text())
         doubleLensOptions.add(display)
         screenInfo = label("", 11f).apply { setTextColor(UiStyle.MUTED); setLineSpacing(dp(1).toFloat(), 1f) }
@@ -1563,6 +1573,12 @@ class MainActivity : Activity() {
     }
 
     @Suppress("DEPRECATION")
+    private fun openBrowser() {
+        if (settingsOpen) closeSettingsPage()
+        try { startActivityForResult(Intent(this, BrowserActivity::class.java), BROWSER) }
+        catch (error: Exception) { notifyUser(error.message ?: AppText.WEB_BROWSER.text(), Toast.LENGTH_LONG) }
+    }
+
     private fun chooseAddSource() {
         showSettingsDialog(SettingsDialog.message(this, AppText.ADD_CHOICE_TITLE.text(), AppText.ADD_CHOICE_BODY.text(), listOf(
             SettingsDialog.Action(AppText.CANCEL.text()),
@@ -1652,6 +1668,11 @@ class MainActivity : Activity() {
             data.data?.let { uris.add(it) }
             data.clipData?.let { clip -> for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri) }
             importVideos(uris.toList(), data.flags)
+            return
+        }
+        if (requestCode == BROWSER) {
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null) openSource(uri, 0L, data.getStringExtra(BrowserActivity.EXTRA_TITLE))
             return
         }
         if (requestCode == ADD_FOLDER && resultCode == RESULT_OK) { data?.data?.let(::importFolder); return }
@@ -1864,7 +1885,7 @@ class MainActivity : Activity() {
             val created = ExoPlayer.Builder(this,
                 BitrateRenderersFactory(this, bitrateMeter, requestSdr) {
                     if (expectedPlayer != null && player === expectedPlayer) hdrUnavailable()
-                }.setEnableDecoderFallback(true)).build()
+                }.setEnableDecoderFallback(true)).apply { WebHeaders.configure(this, this@MainActivity, uri) }.build()
             expectedPlayer = created
             player = created
             // The circular display area must not make the track selector discard 4K source tracks.
@@ -1961,7 +1982,7 @@ class MainActivity : Activity() {
                 created.setVideoSurfaceView(flatVideo.surfaceView)
             } else created.setVideoSurface(output!!.surface)
             created.setPlaybackSpeed(PlaybackTuning.speed(speedIndex))
-            created.setMediaItem(MediaItem.fromUri(uri), positionMs)
+            created.setMediaItem(WebHeaders.mediaItem(this, uri), positionMs)
             created.prepare()
             created.playWhenReady = pendingPlay
             pendingPlay = false
@@ -2500,7 +2521,7 @@ class MainActivity : Activity() {
         else String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
     }
 
-    companion object { private const val OPEN_VIDEO = 10; private const val ADD_VIDEOS = 11; private const val ADD_FOLDER = 12
+    companion object { private const val OPEN_VIDEO = 10; private const val ADD_VIDEOS = 11; private const val ADD_FOLDER = 12; private const val BROWSER = 13
         private const val REPEAT_OFF = 0; private const val REPEAT_LIST = 1; private const val REPEAT_ONE = 2; private const val CONTROLLER_MAPPING_KEY = "controller_mapping_v2" }
 }
 
