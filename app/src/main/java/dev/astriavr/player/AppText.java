@@ -417,7 +417,23 @@ public enum AppText {
     PROFILE_MOCUTE_VR("MOCUTE VR 模式", "MOCUTE VR mode", "Modo VR del MOCUTE"),
     PROFILE_MOCUTE_VR_DESC("开关在 KEY：使用手柄发送的音量和媒体键。", "Switch on KEY: uses the volume and media keys the controller sends.", "Interruptor en KEY: usa las teclas de volumen y multimedia que envía el control."),
     PROFILE_IMAGE("精细调整画面", "Fine image tuning", "Ajuste fino de imagen"),
-    PROFILE_IMAGE_DESC("摇杆调整视场和瞳距，适合校准 VR 眼镜。", "Joystick tunes field of view and eye distance, handy to calibrate the VR glasses.", "El joystick ajusta campo de visión y separación de ojos; ideal para calibrar las gafas VR.");
+    PROFILE_IMAGE_DESC("摇杆调整视场和瞳距，适合校准 VR 眼镜。", "Joystick tunes field of view and eye distance, handy to calibrate the VR glasses.", "El joystick ajusta campo de visión y separación de ojos; ideal para calibrar las gafas VR."),
+    PLAYLIST_SETTINGS("播放列表", "Playlist", "Lista de reproducción"),
+    PLAYLIST_SETTINGS_SUBTITLE("连续播放列表中的视频", "Play the videos in your list one after another", "Reproduce los videos de tu lista uno tras otro"),
+    AUTOPLAY_NEXT("自动播放", "Autoplay", "Reproducción automática"),
+    AUTOPLAY_NEXT_DESC("视频结束后自动播放列表中的下一个", "When a video ends, the next one in the list starts by itself", "Al terminar un video, empieza solo el siguiente de la lista"),
+    REPEAT_MODE("重复：{0}", "Repeat: {0}", "Repetir: {0}"),
+    REPEAT_OFF("不重复", "off", "no"),
+    REPEAT_LIST("整个列表", "whole list", "toda la lista"),
+    REPEAT_ONE("单个视频", "this video", "este video"),
+    END_OF_LIST("列表播放完毕", "End of the list", "Fin de la lista"),
+    NEXT_VIDEO_BUTTON("下一个视频", "Next video", "Video siguiente"),
+    PREVIOUS_VIDEO_BUTTON("上一个视频", "Previous video", "Video anterior"),
+    ADD_FOLDER("添加整个文件夹", "Add a whole folder", "Agregar carpeta completa"),
+    ADD_CHOICE_TITLE("添加到列表", "Add to the list", "Agregar a la lista"),
+    ADD_CHOICE_BODY("可以选择几个视频，或选择一个文件夹，把里面所有视频按名称顺序加入。", "Pick several videos, or pick a folder to add every video in it, in name order.", "Elige varios videos, o elige una carpeta para agregar todos sus videos en orden de nombre."),
+    READING_FOLDER("正在读取文件夹…", "Reading the folder…", "Leyendo la carpeta…"),
+    FOLDER_HAS_NO_VIDEOS("该文件夹里没有视频", "No videos found in that folder", "No encontré videos en esa carpeta");
 
     public static final int ZH = 0, EN = 1, ES = 2;
     private static volatile int language = ES;

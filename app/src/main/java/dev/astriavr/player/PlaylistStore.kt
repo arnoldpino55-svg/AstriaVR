@@ -87,7 +87,7 @@ class PlaylistStore(context: Context) : SQLiteOpenHelper(context.applicationCont
             if (text.isEmpty()) null else arrayOf("%$text%"), null, null, "sort_order ASC, _id DESC", null, cancellation)
     }
     /** Same order as the visible list, including drag sorting; wrap at either end. Worker only. */
-    fun adjacent(uri: String, direction: Int): Entry? {
+    fun adjacent(uri: String, direction: Int, wrap: Boolean = true): Entry? {
         val current = find(uri)
         val forward = direction > 0
         val order = if (forward) "sort_order ASC, _id DESC" else "sort_order DESC, _id ASC"
@@ -101,7 +101,7 @@ class PlaylistStore(context: Context) : SQLiteOpenHelper(context.applicationCont
             first(selection, arrayOf(current.order.toString(), current.order.toString(), current.id.toString()))
                 ?.let { return it }
         }
-        return first(null, null)
+        return if (wrap) first(null, null) else null
     }
     fun save(uri: String, name: String, position: Long, duration: Long) {
         val knownDuration = if (duration > 0) duration else find(uri)?.duration ?: 0

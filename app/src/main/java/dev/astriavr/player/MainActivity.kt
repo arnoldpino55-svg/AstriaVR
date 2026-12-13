@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.TypedValue
 import android.view.Gravity
@@ -105,6 +106,8 @@ class MainActivity : Activity() {
     private lateinit var diameterText: TextView
     private lateinit var diameterSeek: SeekBar
     private lateinit var dragSwitch: Switch
+    private lateinit var autoplaySwitch: Switch
+    private lateinit var repeatButton: Button
     private lateinit var rotationSwitch: Switch
     private lateinit var ordinaryRotationSwitch: Switch
     private lateinit var pinchSwitch: Switch
@@ -474,6 +477,7 @@ class MainActivity : Activity() {
         val progressRow = row()
         playButton = iconButton("play", AppText.PLAY.text()) { togglePlayback() }
         playbackButtons.add(playButton)
+        progressRow.addView(iconButton("previous", AppText.PREVIOUS_VIDEO_BUTTON.text()) { playAdjacent(-1) }.also { playbackButtons.add(it) }, LinearLayout.LayoutParams(dp(40), dp(44)))
         progressRow.addView(playButton, LinearLayout.LayoutParams(dp(46), dp(44)))
         progressRow.addView(iconButton("back", AppText.REWIND.text()) { seekStep(-1) }.also { playbackButtons.add(it) }, LinearLayout.LayoutParams(dp(42), dp(44)))
         seek = SeekBar(this).apply {
@@ -517,6 +521,7 @@ class MainActivity : Activity() {
         timeline.addView(timeText, LinearLayout.LayoutParams(-1, dp(16)))
         progressRow.addView(timeline, LinearLayout.LayoutParams(0, dp(44), 1f))
         progressRow.addView(iconButton("forward", AppText.FORWARD.text()) { seekStep(1) }.also { playbackButtons.add(it) }, LinearLayout.LayoutParams(dp(42), dp(44)))
+        progressRow.addView(iconButton("next", AppText.NEXT_VIDEO_BUTTON.text()) { playAdjacent(1) }.also { playbackButtons.add(it) }, LinearLayout.LayoutParams(dp(40), dp(44)))
         tuningRow = row().apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
         fun tuningGroup(title: String, decrease: () -> Unit, increase: () -> Unit, onGroup: (View) -> Unit = {}): TextView {
             val group = row().apply { background = UiStyle.shape(this@MainActivity, 0x58234574, 12) }
@@ -1058,6 +1063,16 @@ class MainActivity : Activity() {
         rotationSwitch = toggle(controls, AppText.AUTO_ROTATE.text(), AppText.SWITCH_BETWEEN_LANDSCAPE_ORIENTATIONS_WITH_THE.text(), prefs.getBoolean("rotate_enabled", false)) {
             if (!syncingRotationSwitches) setRotationEnabled(it)
         }
+        val listCard = card(right, AppText.PLAYLIST_SETTINGS.text(), AppText.PLAYLIST_SETTINGS_SUBTITLE.text())
+        autoplaySwitch = toggle(listCard, AppText.AUTOPLAY_NEXT.text(), AppText.AUTOPLAY_NEXT_DESC.text(), autoplayNext()) {
+            prefs.edit().putBoolean("autoplay_next", it).apply()
+        }
+        repeatButton = button("") {
+            prefs.edit().putInt("repeat_mode", (repeatMode() + 1) % 3).apply()
+            updateRepeatButton()
+        }
+        updateRepeatButton()
+        listCard.addView(repeatButton, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(6) })
         val ordinaryPicture = card(left, AppText.PICTURE.text())
         ordinaryPictureCard = ordinaryPicture
         hdrSwitch = toggle(ordinaryPicture, "HDR", AppText.ON_AUTOMATIC_HDR_OUTPUT_OFF_DISPLAY.text(), hdrEnabled, ::setHdrEnabled)
@@ -1178,7 +1193,9 @@ class MainActivity : Activity() {
         prefs.edit().putInt("projection_mode", 0).putInt("layout_mode", -1)
             .putBoolean("gyro_enabled", false).putBoolean("drag_enabled", true)
             .putBoolean("rotate_enabled", false).putBoolean("flat_pinch_enabled", true)
+            .putBoolean("autoplay_next", true).putInt("repeat_mode", REPEAT_OFF)
             .putBoolean("screen_setup_done", false).apply()
+        autoplaySwitch.isChecked = true; updateRepeatButton()
         detectedScreenApplied = false
         customScreenApplied = false
         tracker.setGyroEnabled(false)
@@ -1546,6 +1563,74 @@ class MainActivity : Activity() {
     }
 
     @Suppress("DEPRECATION")
+    private fun chooseAddSource() {
+        showSettingsDialog(SettingsDialog.message(this, AppText.ADD_CHOICE_TITLE.text(), AppText.ADD_CHOICE_BODY.text(), listOf(
+            SettingsDialog.Action(AppText.CANCEL.text()),
+            SettingsDialog.Action(AppText.ADD_FOLDER.text(), accepted = ::openFolder),
+            SettingsDialog.Action(AppText.ADD_VIDEOS.text(), true, accepted = { openVideo(true) }))))
+    }
+
+    private fun openFolder() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            }, ADD_FOLDER)
+        } catch (error: Exception) {
+            notifyUser(AppText.COULD_NOT_OPEN_THE_FILE_PICKER.text(error.message), Toast.LENGTH_LONG)
+        }
+    }
+
+    /** Every video of the chosen folder (and its subfolders), in name order, as playable document URIs. */
+    private fun importFolder(tree: Uri) {
+        runCatching { contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        notifyUser(AppText.READING_FOLDER.text())
+        io.execute {
+            val found = mutableListOf<Pair<String, Uri>>()
+            fun walk(parentId: String, depth: Int) {
+                val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
+                val rows = mutableListOf<Triple<String, String, String>>()
+                runCatching {
+                    contentResolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE), null, null, null, importCancellation)?.use {
+                        while (it.moveToNext()) rows.add(Triple(it.getString(0), it.getString(1) ?: "", it.getString(2) ?: ""))
+                    }
+                }
+                for ((id, name, mime) in rows) {
+                    if (closing || found.size >= 1000) return
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) { if (depth < 3) walk(id, depth + 1) }
+                    else if (mime.startsWith("video/")) found.add(name to DocumentsContract.buildDocumentUriUsingTree(tree, id))
+                }
+            }
+            walk(DocumentsContract.getTreeDocumentId(tree), 0)
+            val sorted = found.sortedWith { a, b -> compareNatural(a.first, b.first) }
+            handler.post {
+                if (closing) return@post
+                if (sorted.isEmpty()) notifyUser(AppText.FOLDER_HAS_NO_VIDEOS.text(), Toast.LENGTH_LONG)
+                // New entries go to the top of the list, so adding the last name first leaves A..Z in order.
+                else importVideos(sorted.map { it.second }.reversed(), 0, alreadyPermitted = true)
+            }
+        }
+    }
+
+    private fun compareNatural(a: String, b: String): Int {
+        val x = a.lowercase(); val y = b.lowercase()
+        var i = 0; var j = 0
+        while (i < x.length && j < y.length) {
+            if (x[i].isDigit() && y[j].isDigit()) {
+                var ei = i; while (ei < x.length && x[ei].isDigit()) ei++
+                var ej = j; while (ej < y.length && y[ej].isDigit()) ej++
+                val nx = x.substring(i, ei).trimStart('0'); val ny = y.substring(j, ej).trimStart('0')
+                if (nx.length != ny.length) return nx.length - ny.length
+                val c = nx.compareTo(ny); if (c != 0) return c
+                i = ei; j = ej
+            } else {
+                if (x[i] != y[j]) return x[i].compareTo(y[j])
+                i++; j++
+            }
+        }
+        return (x.length - i) - (y.length - j)
+    }
+
     private fun openVideo(addToPlaylist: Boolean = false) {
         try {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -1569,6 +1654,7 @@ class MainActivity : Activity() {
             importVideos(uris.toList(), data.flags)
             return
         }
+        if (requestCode == ADD_FOLDER && resultCode == RESULT_OK) { data?.data?.let(::importFolder); return }
         if (requestCode != OPEN_VIDEO || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         if (data.flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0 &&
@@ -1597,7 +1683,7 @@ class MainActivity : Activity() {
             playlistPage = PlaylistPage(this, playlist, covers, { entry, fromStart ->
                 closePlaylistPage(false)
                 openSource(Uri.parse(entry.uri), if (fromStart) 0 else entry.position, entry.name)
-            }, { openVideo(true) }, { closePlaylistPage(true) }, { id, target, after, ready ->
+            }, { chooseAddSource() }, { closePlaylistPage(true) }, { id, target, after, ready ->
                 playlist.submit({ playlist.moveRelative(id, target, after) }) { result ->
                     if (!closing) ready(result.getOrDefault(false))
                 }
@@ -1638,7 +1724,7 @@ class MainActivity : Activity() {
         syncBackCallback()
     }
 
-    private fun importVideos(uris: List<Uri>, flags: Int) {
+    private fun importVideos(uris: List<Uri>, flags: Int, alreadyPermitted: Boolean = false) {
         if (uris.isEmpty()) return
         notifyUser(AppText.ADDING_VIDEOS.text(uris.size))
         io.execute {
@@ -1651,7 +1737,7 @@ class MainActivity : Activity() {
                     if (flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0 && flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0) {
                         persisted = runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.isSuccess
                     }
-                    if (!persisted) temporary++
+                    if (!persisted && !alreadyPermitted) temporary++
                     val name = runCatching {
                         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, importCancellation)?.use {
                             if (it.moveToFirst()) it.getString(0) else null
@@ -1813,6 +1899,7 @@ class MainActivity : Activity() {
                         boundarySeek.reached(1, SystemClock.elapsedRealtime())
                         seekAcceleration.reset()
                         positionMs = 0; savePosition(); showControls(true)
+                        handler.post { if (player === created && created.playbackState == Player.STATE_ENDED) onVideoEnded(created) }
                     } else if (playbackState == Player.STATE_READY && created.currentPosition == 0L) {
                         boundarySeek.reached(-1, SystemClock.elapsedRealtime())
                     }
@@ -1943,17 +2030,40 @@ class MainActivity : Activity() {
         updateStatus()
     }
 
-    private fun playAdjacent(direction: Int) {
+    private fun updateRepeatButton() {
+        repeatButton.text = AppText.REPEAT_MODE.text(when (repeatMode()) {
+            REPEAT_LIST -> AppText.REPEAT_LIST.text()
+            REPEAT_ONE -> AppText.REPEAT_ONE.text()
+            else -> AppText.REPEAT_OFF.text()
+        })
+    }
+
+    private fun repeatMode() = prefs.getInt("repeat_mode", REPEAT_OFF)
+    private fun autoplayNext() = prefs.getBoolean("autoplay_next", true)
+
+    /** The video reached its end: repeat it, start the next one of the list, or stop at the end of the list. */
+    private fun onVideoEnded(ended: ExoPlayer) {
+        if (closing || !active || ended.playerError != null) return
+        if (repeatMode() == REPEAT_ONE) { ended.seekTo(0); ended.play(); return }
+        if (autoplayNext()) playAdjacent(1, auto = true)
+    }
+
+    private fun playAdjacent(direction: Int, auto: Boolean = false) {
         val uri = source ?: return
         val expectedPlayer = player ?: return
         val request = ++adjacentRequest
         adjacentPending = true
-        playlist.submit({ playlist.adjacent(uri.toString(), direction) }) { result ->
+        val wrap = !auto || repeatMode() == REPEAT_LIST
+        playlist.submit({ playlist.adjacent(uri.toString(), direction, wrap) }) { result ->
             if (request != adjacentRequest) return@submit
             adjacentPending = false
             if (closing || !active || source != uri || player !== expectedPlayer ||
                 settingsOpen || playlistOpen || playlistInput.open) return@submit
             val entry = result.getOrNull()
+            if (entry == null && auto && result.isSuccess) {
+                stereoHint.showValue(AppText.END_OF_LIST.text())
+                return@submit
+            }
             if (entry == null) {
                 boundarySeek.cancel(SystemClock.elapsedRealtime())
                 notifyUser(if (result.isFailure) AppText.COULD_NOT_READ_THE_PLAYLIST_TRY.text() else AppText.THE_PLAYLIST_IS_EMPTY.text())
@@ -1961,6 +2071,10 @@ class MainActivity : Activity() {
             }
             vrView.cancelPendingGestures()
             gamepad.clearInput()
+            // Keep the optics / projection the user chose unless the next video has its own saved choice.
+            val nextKey = projectionKey(Uri.parse(entry.uri))
+            if (!videoPrefs.contains("${nextKey}_projection"))
+                prefs.edit().putInt("projection_mode", projectionMode).putInt("layout_mode", layoutMode).apply()
             openSource(Uri.parse(entry.uri), 0L, entry.name, revealControls = controlsVisible)
             boundarySeek.suppressUntilIdle(SystemClock.elapsedRealtime())
             stereoHint.showValue("${if (direction > 0) AppText.NEXT.text() else AppText.PREVIOUS.text()} · ${entry.name}")
@@ -2386,7 +2500,8 @@ class MainActivity : Activity() {
         else String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
     }
 
-    companion object { private const val OPEN_VIDEO = 10; private const val ADD_VIDEOS = 11; private const val CONTROLLER_MAPPING_KEY = "controller_mapping_v2" }
+    companion object { private const val OPEN_VIDEO = 10; private const val ADD_VIDEOS = 11; private const val ADD_FOLDER = 12
+        private const val REPEAT_OFF = 0; private const val REPEAT_LIST = 1; private const val REPEAT_ONE = 2; private const val CONTROLLER_MAPPING_KEY = "controller_mapping_v2" }
 }
 
 

@@ -33,6 +33,11 @@ class PlayerIcon(symbol: String) : Drawable() {
                 path(true, accent) { if (forward) { moveTo(3f,5f); lineTo(12f,12f); lineTo(3f,19f) } else { moveTo(21f,5f); lineTo(12f,12f); lineTo(21f,19f) }; close() }
                 path(true) { if (forward) { moveTo(12f,5f); lineTo(21f,12f); lineTo(12f,19f) } else { moveTo(12f,5f); lineTo(3f,12f); lineTo(12f,19f) }; close() }
             }
+            "next", "previous" -> {
+                val next = symbol == "next"
+                path(true, accent) { if (next) { moveTo(4f,5f); lineTo(15f,12f); lineTo(4f,19f) } else { moveTo(20f,5f); lineTo(9f,12f); lineTo(20f,19f) }; close() }
+                if (next) rect(17f,5f,20f,19f,1f,true) else rect(4f,5f,7f,19f,1f,true)
+            }
             "open" -> {
                 path(true, soft) { moveTo(3f,8f); lineTo(21f,8f); lineTo(18.8f,19f); lineTo(3f,19f); close() }
                 path { moveTo(3f,10f); lineTo(3f,6f); quadTo(3f,4f,5f,4f); lineTo(9f,4f); lineTo(12f,7f); lineTo(19f,7f); quadTo(21f,7f,21f,9f); lineTo(18.5f,19f); lineTo(3f,19f); lineTo(5.5f,10f); lineTo(21f,10f) }
