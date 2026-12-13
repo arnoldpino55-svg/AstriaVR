@@ -465,7 +465,31 @@ public enum AppText {
     WEB_VR_HELP("摇杆：指针 · 扳机/A：点击 · B：后退 · X/Y：滚动 · @：键盘（长按：回正）", "Joystick: pointer · Trigger/A: click · B: back · X/Y: scroll · @: keyboard (hold: recenter)", "Joystick: puntero · Gatillo/A: clic · B: atrás · X/Y: desplazar · @: teclado (mantener: recentrar)"),
     WEB_DOWNLOAD_PROMPT("此页面提供一个视频。要在 VR 播放器中打开吗？", "This page offers a video. Open it in the VR player?", "Esta página ofrece un video. ¿Abrirlo en el reproductor VR?"),
     WEB_CANNOT_OPEN_APP("没有可以打开此链接的应用", "No app can open this link", "Ninguna app puede abrir este enlace"),
-    WEB_LINK("链接", "Link", "Enlace");
+    WEB_LINK("链接", "Link", "Enlace"),
+    VRM_INSTRUCTIONS("使用说明", "Instructions", "Instrucciones"),
+    VRM_MULTIMEDIA("多媒体", "Multimedia", "Multimedia"),
+    VRM_PHOTOS("360 照片", "360 photos", "Fotos 360"),
+    VRM_TUTORIAL_1("注视一个按钮，或按扳机来选择", "Look steadily at a button or press the trigger to select", "Mira fijo un botón o presiona el gatillo para seleccionar"),
+    VRM_TUTORIAL_2("把眼镜向上抬起即可返回。现在试试吧", "Tilt the viewer up to go back. Try it now", "Gira el visor hacia arriba para volver. Pruébalo ahora"),
+    VRM_SKIP("跳过", "Skip", "Saltar"),
+    VRM_BACK("返回", "Back", "Volver"),
+    VRM_WELL_DONE("很好！", "Well done!", "¡Muy bien!"),
+    VRM_MY_VIDEOS("我的视频", "My videos", "Mis videos"),
+    VRM_EMPTY_LIST("你的列表是空的。请用手机或浏览器添加视频。", "Your list is empty. Add videos from the phone or the browser.", "Tu lista está vacía. Agrega videos desde el teléfono o el navegador."),
+    VRM_ADD_VIDEOS("添加视频（手机）", "Add videos (phone)", "Agregar videos (teléfono)"),
+    VRM_PAGE("第 {0} / {1} 页", "Page {0} of {1}", "Página {0} de {1}"),
+    VRM_GAZE_CLICK("注视点击：{0}", "Gaze click: {0}", "Clic con la mirada: {0}"),
+    VRM_GAZE_OFF("关闭", "off", "desactivado"),
+    VRM_SECONDS("{0} 秒", "{0} s", "{0} s"),
+    VRM_PROFILE("手柄方案：{0}", "Controller profile: {0}", "Perfil del control: {0}"),
+    VRM_IPD("瞳距：{0} cm", "Eye distance: {0} cm", "Separación de ojos: {0} cm"),
+    VRM_CALIBRATE("校准屏幕（手机）", "Calibrate screen (phone)", "Calibrar pantalla (teléfono)"),
+    VRM_PHONE_MODE("手机模式", "Phone mode", "Modo teléfono"),
+    VRM_MENU("菜单", "Menu", "Menú"),
+    VRM_PICK_HINT("请摘下眼镜选择文件", "Take off the glasses to choose the file", "Quítate las gafas para elegir el archivo"),
+    VRM_PHOTO_ERROR("无法打开这张照片", "Could not open the photo", "No se pudo abrir la foto"),
+    VRM_TAP_HINT("点按屏幕 = 点击 · 抬头 = 返回", "Tap the screen = click · Tilt up = back", "Tocar la pantalla = clic · Mirar arriba = volver"),
+    VRM_GAZE_SETTINGS_HINT("在 VR 设置中可更改注视点击时间", "Gaze click time can be changed in VR settings", "El tiempo del clic con la mirada se cambia en Ajustes VR");
 
     public static final int ZH = 0, EN = 1, ES = 2;
     private static volatile int language = ES;

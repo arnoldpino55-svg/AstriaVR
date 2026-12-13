@@ -93,9 +93,21 @@ class BrowserActivity : Activity() {
     private var lastDraw = 0L
     private var drawCost = 30L
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    // Opened from the VR home: start in VR, leaving VR returns to the home. Head pointer + gaze click.
+    private var startedInVr = false
+    private var lastManualMove = 0L
+    private val headPose = FloatArray(2)
+    private var dwellMs = GazeClick.DEFAULT_DWELL_MS
+    private var dwellX = -1000f
+    private var dwellY = -1000f
+    private var dwellSince = 0L
+    private var dwellFired = true
+    private var dwellProgress = 0f
+    private val tiltBack = GazeClick.TiltBack()
 
     companion object {
         const val EXTRA_TITLE = "title"
+        const val EXTRA_START_VR = "start_vr"
         const val HOME = "https://www.google.com/"
         const val W = 1280
         const val H = 720
@@ -180,6 +192,8 @@ class BrowserActivity : Activity() {
         setContentView(root)
         setupWeb()
         load(savedInstanceState?.getString("url") ?: prefs.getString("last_url", null) ?: HOME)
+        startedInVr = intent.getBooleanExtra(EXTRA_START_VR, false)
+        if (startedInVr) root.post { if (!isFinishing) enterVr() }
     }
 
     private fun button(label: String, action: () -> Unit) = Button(this).apply {
@@ -417,28 +431,7 @@ class BrowserActivity : Activity() {
     }
 
     // ---------- VR mode ----------
-    private fun loadVrSettings(): RenderSettings {
-        val p = getSharedPreferences("astriavr-settings", MODE_PRIVATE)
-        val phoneCorrection = p.getInt("phone_rect_compensation_v2", 60)
-        var s = RenderSettings(Optics.stepIpd(p.getFloat("ipd", 6.5f), 0), 2, p.getBoolean("swap", false),
-            Optics.clampFov(p.getInt("fov_8deg", 88)), eyeDiameterCm = Optics.diameter(p.getFloat("eye_diameter", 5f)),
-            phoneMode = p.getBoolean("phone_mode", false),
-            phoneFovDegrees = Optics.clampPhoneFov(p.getInt("phone_fov", 90)),
-            phoneFillScreen = p.getBoolean("phone_fill_screen", false),
-            phoneElliptical = p.getBoolean("phone_elliptical", false),
-            phoneWideCorrection = ((phoneCorrection.coerceIn(0, 100) + 2) / 5) * 5)
-        if (p.getBoolean("screen_detected", false) || p.getBoolean("screen_custom", false)) {
-            val w = p.getFloat("screen_width_cm", 0f).toDouble(); val h = p.getFloat("screen_height_cm", 0f).toDouble()
-            if (Optics.fits(4f, w, h) && w >= h && w <= 50 && h <= 35) s = s.copy(screenWidthCm = w, screenHeightCm = h)
-        }
-        s = s.fitScreen()
-        val d = s.eyeDiameterCm
-        val band = if (d <= 5f) "band_4_to_5" else if (d <= 6f) "band_5_2_to_6" else "band_6_2_to_7"
-        val compensation = getSharedPreferences("lens-compensation-by-band", MODE_PRIVATE).getInt(band, if (d <= 6f) 50 else 0)
-        s = s.copy(edgeCorrection = ((compensation.coerceIn(0, 100) + 2) / 5) * 5)
-        val selection = VideoProjection.resolve(VideoProjection.CINEMA_WORLD, 2, -1, -1, "", W, H, 1f)
-        return s.copy(projectionDegrees = selection.degrees, layout = selection.layout, sourceProjection = selection.projection)
-    }
+    private fun loadVrSettings(): RenderSettings = VrSettingsLoader.load(this, VideoProjection.CINEMA_WORLD, 2, W, H)
 
     private fun enterVr() {
         if (vrMode) return
@@ -465,6 +458,8 @@ class BrowserActivity : Activity() {
         view.vrRenderer.output?.let { attachSurface(it) }
         headTracker.start(); headTracker.recenter()
         cursorX = W / 2f; cursorY = H / 2f
+        dwellMs = VrSettingsLoader.dwellMs(this); dwellFired = true; tiltBack.disarm()
+        lastManualMove = 0L
         keyboardOpen = false; videoPanelOpen = false
         Toast.makeText(this, AppText.WEB_VR_HELP.text(), Toast.LENGTH_LONG).show()
         lastLoop = SystemClock.uptimeMillis()
@@ -489,6 +484,7 @@ class BrowserActivity : Activity() {
         tracker?.stop()
         web.layoutParams = FrameLayout.LayoutParams(-1, -1)
         toolbar.visibility = View.VISIBLE; progress.visibility = View.VISIBLE
+        if (startedInVr && !isFinishing) finish()
     }
 
     private val vrLoop = object : Runnable {
@@ -498,10 +494,31 @@ class BrowserActivity : Activity() {
             val dt = ((now - lastLoop) / 1000f).coerceIn(0f, .1f)
             lastLoop = now
             moveCursor(dt)
+            headCursor(now)
             if (menuDownAt > 0 && !menuLongDone && now - menuDownAt >= 700) { menuLongDone = true; recenter() }
             if (now - lastDraw >= max(33L, drawCost + 10)) { lastDraw = now; drawFrame(); drawCost = SystemClock.uptimeMillis() - now }
             handler.postDelayed(this, 16)
         }
+    }
+
+    /** With no joystick use for 2.5 s the pointer follows the head; holding it still clicks (gaze click). */
+    private fun headCursor(now: Long) {
+        val headTracker = tracker ?: return
+        HeadPose.read(headTracker, headPose)
+        if (tiltBack.update(headPose[1], now)) { vrBack(); return }
+        if (now - lastManualMove >= 2500) {
+            val screen = OpticsModes.screen(VideoProjection.CINEMA_WORLD, 2, W, H)
+            val halfW = screen[0]; val halfH = screen[1]; val radius = screen[2]
+            val x = W / 2f + (Math.toRadians(headPose[0].toDouble()).toFloat() * radius / halfW) * W / 2f
+            val y = H / 2f - (radius * Math.tan(Math.toRadians(headPose[1].toDouble())).toFloat() / halfH) * H / 2f
+            cursorX = x.coerceIn(0f, W - 1f); cursorY = y.coerceIn(0f, H - 1f)
+        }
+        if (dwellMs <= 0) { dwellProgress = 0f; return }
+        val moved = Math.hypot((cursorX - dwellX).toDouble(), (cursorY - dwellY).toDouble())
+        if (moved > (if (dwellFired) 40.0 else 14.0)) { dwellX = cursorX; dwellY = cursorY; dwellSince = now; dwellFired = false }
+        if (dwellFired) { dwellProgress = 0f; return }
+        dwellProgress = ((now - dwellSince) / dwellMs.toFloat()).coerceIn(0f, 1f)
+        if (dwellProgress >= 1f) { dwellFired = true; dwellProgress = 0f; click() }
     }
 
     private fun recenter() {
@@ -514,6 +531,7 @@ class BrowserActivity : Activity() {
         var dy = dead(stickY) + hatY + keyY
         dx = dx.coerceIn(-1f, 1f); dy = dy.coerceIn(-1f, 1f)
         if (dx == 0f && dy == 0f) return
+        lastManualMove = SystemClock.uptimeMillis()
         val speed = 650f
         cursorX = (cursorX + dx * speed * dt).coerceIn(0f, W - 1f)
         val nextY = cursorY + dy * speed * dt
@@ -643,6 +661,11 @@ class BrowserActivity : Activity() {
         canvas.drawCircle(cursorX, cursorY, 11f, paint)
         paint.color = 0xFF1B2B56.toInt()
         canvas.drawCircle(cursorX, cursorY, 4f, paint)
+        if (dwellProgress > 0f) {
+            paint.style = Paint.Style.STROKE; paint.strokeWidth = 4f; paint.color = 0xFF00F0FF.toInt()
+            canvas.drawArc(RectF(cursorX - 22f, cursorY - 22f, cursorX + 22f, cursorY + 22f), -90f, 360f * dwellProgress, false, paint)
+            paint.style = Paint.Style.FILL
+        }
     }
 
     /** Click at the pointer: VR panels first, then the page itself through synthetic touches. */

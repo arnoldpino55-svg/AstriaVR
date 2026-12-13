@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">AstriaVR</string>
+    <string name="phone_launcher_name">CineVR teléfono</string>
     <style name="AppTheme" parent="BaseAppTheme"/>
     <style name="BaseAppTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>

@@ -81,6 +81,9 @@ class MainActivity : Activity() {
     private lateinit var vrView: VrView
     private lateinit var flatVideo: FlatVideoView
     private var ordinaryVideo = false
+    /** Started from the VR home (VrMenuActivity): stay in the glasses, gaze control bar, back returns to the home. */
+    private var vrMenuMode = false
+    private var vrBar: VrControlBar? = null
     private var hdrEnabled = true
     private lateinit var hdrSwitch: Switch
     private lateinit var hdrInfo: TextView
@@ -211,7 +214,7 @@ class MainActivity : Activity() {
     private val ticker = object : Runnable {
         override fun run() {
             if (!active) return
-            if (!settingsOpen && confirmationDialog?.isShowing != true && !playlistOpen && !playlistInput.open && !settings.phoneMode && !ordinaryVideo && !firstSetupShown && !prefs.getBoolean("screen_setup_done", false) && root.width > 0 && root.height > 0) {
+            if (!vrMenuMode && !settingsOpen && confirmationDialog?.isShowing != true && !playlistOpen && !playlistInput.open && !settings.phoneMode && !ordinaryVideo && !firstSetupShown && !prefs.getBoolean("screen_setup_done", false) && root.width > 0 && root.height > 0) {
                 firstSetupShown = true
                 detectScreenParameters(true)
             }
@@ -245,6 +248,7 @@ class MainActivity : Activity() {
             }
             if (savedInstanceState?.getBoolean("playlist_open") == true) openPlaylistPage()
             if (savedInstanceState?.getBoolean("settings_open") == true) openSettingsPage()
+            handleLaunchIntent(savedInstanceState == null)
             syncBackCallback()
         } catch (error: Exception) {
             CrashLog.record(this, Thread.currentThread().name, error)
@@ -1344,7 +1348,50 @@ class MainActivity : Activity() {
         handleBack()
     }
 
+    private fun handleLaunchIntent(fresh: Boolean) {
+        vrMenuMode = intent.getBooleanExtra(VrMenuActivity.EXTRA_VR_MENU, false)
+        if (fresh) when (intent.getStringExtra(VrMenuActivity.EXTRA_OPEN)) {
+            "settings" -> openSettingsPage()
+            "playlist" -> openPlaylistPage()
+        }
+        if (!vrMenuMode) return
+        tracker.setGyroEnabled(true)
+        val bar = VrControlBar(this, tracker, { settings }, { player?.isPlaying == true },
+            { PlaybackTuning.speed(speedIndex).toString().removeSuffix(".0") + "x" }, ::vrBarAction)
+        vrBar = bar
+        root.addView(bar, FrameLayout.LayoutParams(-1, -1))
+        val uri = intent.data ?: return
+        if (!fresh) return
+        val key = projectionKey(uri)
+        if (!videoPrefs.contains(key + "_projection")) {
+            val forced = intent.getIntExtra(VrMenuActivity.EXTRA_PROJECTION, 0)
+            // No optic saved for this video yet: use mode 9 (cinema, fixed in the room), or 360 for Fotos 360 videos.
+            val projection = if (forced == 360) 360 else OpticsModes.projection(VR_MENU_OPTICS_INDEX)
+            val layout = if (forced == 360) -1 else OpticsModes.layout(VR_MENU_OPTICS_INDEX)
+            videoPrefs.edit().putInt(key + "_projection", if (VideoProjection.valid(projection)) projection else OpticsModes.projection(VR_MENU_OPTICS_INDEX))
+                .putInt(key + "_layout", layout).apply()
+        }
+        openSource(uri, null, intent.getStringExtra(VrMenuActivity.EXTRA_TITLE), autoplay = true, revealControls = false)
+    }
+
+    private fun vrBarAction(action: Int) {
+        when (action) {
+            VrControlBar.ACTION_PREVIOUS -> playAdjacent(-1)
+            VrControlBar.ACTION_REWIND -> seekStep(-1)
+            VrControlBar.ACTION_PLAY -> togglePlayback()
+            VrControlBar.ACTION_FORWARD -> seekStep(1)
+            VrControlBar.ACTION_NEXT -> playAdjacent(1)
+            VrControlBar.ACTION_SPEED -> { speedIndex = (speedIndex + 1) % PlaybackTuning.speedCount(); changeSpeed(0) }
+            VrControlBar.ACTION_OPTICS -> {
+                val current = if (ordinaryVideo) -1 else OpticsModes.index(projectionMode, layoutMode)
+                applyOpticsMode(if (current < 0) VR_MENU_OPTICS_INDEX else (current + 1) % OpticsModes.count())
+            }
+            else -> finish()
+        }
+    }
+
     private fun handleBack() {
+        if (vrMenuMode && !(::playlistInput.isInitialized && playlistInput.open) && !playlistOpen && !settingsOpen) { finish(); return }
         if (::playlistInput.isInitialized && playlistInput.open) closeVrPlaylist(true)
         else if (playlistOpen) { if (!playlistPage.handleBack()) closePlaylistPage(true) }
         else if (settingsOpen) closeSettingsPage()
@@ -1354,7 +1401,7 @@ class MainActivity : Activity() {
 
     private fun syncBackCallback() {
         if (!startupReady || Build.VERSION.SDK_INT < 33) return
-        val needed = settingsOpen || playlistOpen || playlistInput.open || (!ordinaryVideo && gamepad.hasConnectedController())
+        val needed = vrMenuMode || settingsOpen || playlistOpen || playlistInput.open || (!ordinaryVideo && gamepad.hasConnectedController())
         val navigation = navigationBack ?: BackNavigation.create(this, ::handleBack).also { navigationBack = it }
         navigation.setEnabled(needed)
     }
@@ -1566,7 +1613,7 @@ class MainActivity : Activity() {
         val explicitVrProjection = projectionMode > 0 || layoutMode in 0..1
         val vr = explicitVrProjection || VideoProjection.isVrVideo(sourceName,
             format.projectionData?.isNotEmpty() == true,stereo,format.width,format.height,format.pixelWidthHeightRatio)
-        val useOrdinary = if (videoPrefs.contains("${key}_ordinary_override"))
+        val useOrdinary = if (vrMenuMode) false else if (videoPrefs.contains("${key}_ordinary_override"))
             videoPrefs.getBoolean("${key}_ordinary_override",false) else !vr
         if (ordinaryVideo != useOrdinary)
             changeViewingMode(if (useOrdinary) 2 else if (settings.phoneMode) 1 else 0, automatic = true)
@@ -2282,6 +2329,15 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val bar = vrBar
+        if (bar != null && startupReady && active && !settingsOpen && !playlistOpen && !playlistInput.open) {
+            val code = event.keyCode
+            if (bar.barVisible && bar.hovered >= 0 && code in VR_BAR_CLICK_KEYS) {
+                if (event.action == KeyEvent.ACTION_UP) bar.clickHovered()
+                return true
+            }
+            if (event.action == KeyEvent.ACTION_DOWN && code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN) bar.show()
+        }
         if (startupReady && active && hasWindowFocus()) {
             if (ordinaryVideo && (event.isFromSource(InputDevice.SOURCE_GAMEPAD) ||
                     event.isFromSource(InputDevice.SOURCE_JOYSTICK) ||
@@ -2382,6 +2438,13 @@ class MainActivity : Activity() {
     }
 
     private fun showControls(requested: Boolean) {
+        if (vrMenuMode && source != null && !ordinaryVideo) {
+            // In the glasses the phone bars would be split between the lenses; the gaze bar replaces them.
+            if (requested) vrBar?.show()
+            if (!controlsVisible && topBar.visibility != View.VISIBLE) return
+            controlsVisible = false; topBar.visibility = View.GONE; bottomBar.visibility = View.GONE
+            return
+        }
         val canHide = debugMode || source != null
         if (settingsOpen || playlistOpen || playlistInput.open) return
         val visible = requested || !canHide
@@ -2418,6 +2481,7 @@ class MainActivity : Activity() {
         ensurePlayer()
         if (!debugMode && source == null) { showControls(true) }
         frostedBars?.start()
+        if (vrMenuMode) { tracker.setGyroEnabled(true); vrBar?.start() }
         handler.post(ticker)
     }
 
@@ -2433,6 +2497,7 @@ class MainActivity : Activity() {
         playlistInput.clear()
         root.keepScreenOn = false
         handler.removeCallbacks(ticker)
+        vrBar?.stop()
         handler.removeCallbacks(hideNotice)
         noticeView?.visibility = View.GONE
         pendingPlay = false
@@ -2522,7 +2587,11 @@ class MainActivity : Activity() {
     }
 
     companion object { private const val OPEN_VIDEO = 10; private const val ADD_VIDEOS = 11; private const val ADD_FOLDER = 12; private const val BROWSER = 13
-        private const val REPEAT_OFF = 0; private const val REPEAT_LIST = 1; private const val REPEAT_ONE = 2; private const val CONTROLLER_MAPPING_KEY = "controller_mapping_v2" }
+        private const val REPEAT_OFF = 0; private const val REPEAT_LIST = 1; private const val REPEAT_ONE = 2; private const val CONTROLLER_MAPPING_KEY = "controller_mapping_v2"
+        /** Optics mode 9 in the menu (cinema screen fixed in the room). */
+        private const val VR_MENU_OPTICS_INDEX = 8
+        private val VR_BAR_CLICK_KEYS = setOf(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.KEYCODE_BUTTON_L2) }
 }
 
 

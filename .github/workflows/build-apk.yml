@@ -41,6 +41,8 @@ jobs:
           java -cp build-checks LanguageChecks
           javac -encoding UTF-8 -d build-checks $S/OpticsModes.java tests/OpticsModeChecks.java -cp build-checks
           java -cp build-checks OpticsModeChecks
+          javac -encoding UTF-8 -d build-checks $S/GazeClick.java tests/GazeChecks.java
+          java -cp build-checks GazeChecks
 
       - name: Compilar APK debug
         run: ./gradlew :app:assembleDebug --stacktrace
