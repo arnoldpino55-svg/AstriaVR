@@ -1061,6 +1061,18 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(6) })
         browserCard.addView(button(AppText.WEB_OPEN_BROWSER.text()) { openBrowser() }, LinearLayout.LayoutParams(dp(156), dp(40)))
         left.addView(browserCard, 3, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        val browserOptions = row().apply {
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = UiStyle.shape(this@MainActivity, UiStyle.SURFACE, 18)
+        }
+        browserOptions.addView(button(AppText.WEB_HOME_PAGE.text()) { showHomePageDialog() }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) })
+        lateinit var askButton: android.widget.Button
+        askButton = button(askOpticsText()) {
+            BrowserPrefs.setAskOptics(this, !BrowserPrefs.askOptics(this)); askButton.text = askOpticsText()
+        }
+        askButton.contentDescription = AppText.WEB_ASK_OPTICS.text()
+        browserOptions.addView(askButton, LinearLayout.LayoutParams(0, dp(40), 1f))
+        left.addView(browserOptions, 4, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         val display = card(right, AppText.SCREEN_CALIBRATION.text(), AppText.CENTER_THE_CIRCULAR_VIEWS_USING_THE.text())
         doubleLensOptions.add(display)
         screenInfo = label("", 11f).apply { setTextColor(UiStyle.MUTED); setLineSpacing(dp(1).toFloat(), 1f) }
@@ -1362,17 +1374,43 @@ class MainActivity : Activity() {
         root.addView(bar, FrameLayout.LayoutParams(-1, -1))
         val uri = intent.data ?: return
         if (!fresh) return
-        val key = projectionKey(uri)
-        if (!videoPrefs.contains(key + "_projection")) {
-            val forced = intent.getIntExtra(VrMenuActivity.EXTRA_PROJECTION, 0)
-            // No optic saved for this video yet: use mode 9 (cinema, fixed in the room), or 360 for Fotos 360 videos.
-            val projection = if (forced == 360) 360 else OpticsModes.projection(VR_MENU_OPTICS_INDEX)
-            val layout = if (forced == 360) -1 else OpticsModes.layout(VR_MENU_OPTICS_INDEX)
-            videoPrefs.edit().putInt(key + "_projection", if (VideoProjection.valid(projection)) projection else OpticsModes.projection(VR_MENU_OPTICS_INDEX))
-                .putInt(key + "_layout", layout).apply()
-        }
+        presetOptic(uri, intent)
         openSource(uri, null, intent.getStringExtra(VrMenuActivity.EXTRA_TITLE), autoplay = true, revealControls = false)
     }
+
+    /**
+     * Optic for a video opened from the VR home or the browser: when it has none saved yet (or the
+     * user picked one by hand) use the requested projection/layout, else mode 9 (cinema in the room).
+     */
+    private fun presetOptic(uri: Uri, extras: Intent) {
+        val key = projectionKey(uri)
+        val force = extras.getBooleanExtra(VrMenuActivity.EXTRA_FORCE_OPTIC, false)
+        if (!force && videoPrefs.contains(key + "_projection")) return
+        val requested = extras.getIntExtra(VrMenuActivity.EXTRA_PROJECTION, 0)
+        val requestedLayout = extras.getIntExtra(VrMenuActivity.EXTRA_LAYOUT, Int.MIN_VALUE)
+        var projection = OpticsModes.projection(VR_MENU_OPTICS_INDEX)
+        var layout = OpticsModes.layout(VR_MENU_OPTICS_INDEX)
+        if (requestedLayout != Int.MIN_VALUE && requested != 0 && VideoProjection.valid(requested)) { projection = requested; layout = requestedLayout.coerceIn(-1, 2) }
+        else if (requested == 360) { projection = 360; layout = -1 }
+        videoPrefs.edit().putInt(key + "_projection", projection).putInt(key + "_layout", layout).apply()
+    }
+
+    private fun showHomePageDialog() {
+        val input = android.widget.EditText(this).apply {
+            setText(BrowserPrefs.home(this@MainActivity)); isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setTextColor(UiStyle.TEXT)
+        }
+        android.app.AlertDialog.Builder(this).setTitle(AppText.WEB_HOME_PAGE.text()).setView(input)
+            .setPositiveButton(AppText.WEB_GO.text()) { _, _ ->
+                BrowserPrefs.setHome(this, BrowserActivity.toUrl(input.text.toString()))
+                notifyUser(AppText.WEB_HOME_SAVED.text())
+            }
+            .setNeutralButton(AppText.WEB_RESET_HOME.text()) { _, _ -> BrowserPrefs.setHome(this, BrowserPrefs.DEFAULT_HOME); notifyUser(AppText.WEB_HOME_SAVED.text()) }
+            .setNegativeButton(AppText.CANCEL.text(), null).show()
+    }
+
+    private fun askOpticsText() = AppText.WEB_ASK_OPTICS_VALUE.text(if (BrowserPrefs.askOptics(this)) AppText.VRM_YES.text() else AppText.VRM_NO.text())
 
     private fun vrBarAction(action: Int) {
         when (action) {
@@ -1719,7 +1757,10 @@ class MainActivity : Activity() {
         }
         if (requestCode == BROWSER) {
             val uri = data?.data
-            if (resultCode == RESULT_OK && uri != null) openSource(uri, 0L, data.getStringExtra(BrowserActivity.EXTRA_TITLE))
+            if (resultCode == RESULT_OK && uri != null) {
+                if (data.hasExtra(VrMenuActivity.EXTRA_PROJECTION)) presetOptic(uri, data)
+                openSource(uri, 0L, data.getStringExtra(BrowserActivity.EXTRA_TITLE))
+            }
             return
         }
         if (requestCode == ADD_FOLDER && resultCode == RESULT_OK) { data?.data?.let(::importFolder); return }

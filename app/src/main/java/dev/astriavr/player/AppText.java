@@ -489,7 +489,27 @@ public enum AppText {
     VRM_PICK_HINT("请摘下眼镜选择文件", "Take off the glasses to choose the file", "Quítate las gafas para elegir el archivo"),
     VRM_PHOTO_ERROR("无法打开这张照片", "Could not open the photo", "No se pudo abrir la foto"),
     VRM_TAP_HINT("点按屏幕 = 点击 · 抬头 = 返回", "Tap the screen = click · Tilt up = back", "Tocar la pantalla = clic · Mirar arriba = volver"),
-    VRM_GAZE_SETTINGS_HINT("在 VR 设置中可更改注视点击时间", "Gaze click time can be changed in VR settings", "El tiempo del clic con la mirada se cambia en Ajustes VR");
+    VRM_GAZE_SETTINGS_HINT("在 VR 设置中可更改注视点击时间", "Gaze click time can be changed in VR settings", "El tiempo del clic con la mirada se cambia en Ajustes VR"),
+    WEB_HOME_PAGE("主页", "Home page", "Página de inicio"),
+    WEB_HOME_PAGE_VALUE("主页：{0}", "Home page: {0}", "Página de inicio: {0}"),
+    WEB_USE_CURRENT_PAGE("将当前页面设为主页", "Use current page as home", "Usar página actual como inicio"),
+    WEB_HOME_SAVED("主页已保存", "Home page saved", "Página de inicio guardada"),
+    WEB_EDIT_HOME_HINT("输入主页地址，然后按“前往”", "Type the home page and press Go", "Escribe la página de inicio y presiona Ir"),
+    WEB_RESET_HOME("恢复默认 (Google)", "Restore default (Google)", "Volver a la predeterminada (Google)"),
+    WEB_PIN_MODE("固定到菜单", "Pin to menu", "Fijar en el menú"),
+    WEB_PIN_MODE_ON("固定到菜单：选择最多 3 个", "Pin to menu: choose up to 3", "Fijar en el menú: elige hasta 3"),
+    WEB_PINNED("已固定到菜单 ({0}/3)", "Pinned to the menu ({0}/3)", "Fijado en el menú ({0}/3)"),
+    WEB_UNPINNED("已从菜单移除", "Removed from the menu", "Quitado del menú"),
+    WEB_PIN_FULL("已固定 3 个，请先移除一个", "3 already pinned; remove one first", "Ya hay 3 fijados; quita uno primero"),
+    WEB_ASK_OPTICS("打开浏览器视频时询问光学类型", "Ask for the optic when opening a browser video", "Preguntar óptica al abrir video del navegador"),
+    WEB_ASK_OPTICS_VALUE("询问光学类型：{0}", "Ask optic: {0}", "Preguntar óptica: {0}"),
+    WEB_CHOOSE_OPTICS("选择视频的光学类型", "Choose the video's optic", "Elige la óptica del video"),
+    WEB_OPTIC_AUTO("自动：{0}", "Automatic: {0}", "Automático: {0}"),
+    WEB_OPTIC_360_TB("360° 上下 3D", "360° top/bottom 3D", "360° 3D arriba/abajo"),
+    WEB_VIDEO_TOAST("检测到视频：注视这里以在 VR 中打开", "Video detected: look here to open in VR", "Video detectado: mira aquí para abrir en VR"),
+    WEB_FAVORITE_TOGGLE("收藏", "Favorite", "Favorito"),
+    VRM_YES("是", "yes", "sí"),
+    VRM_NO("否", "no", "no");
 
     public static final int ZH = 0, EN = 1, ES = 2;
     private static volatile int language = ES;

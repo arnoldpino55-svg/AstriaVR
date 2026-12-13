@@ -9,7 +9,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.BlurMaskFilter
+import android.graphics.Path
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -26,6 +29,7 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -108,10 +112,27 @@ class BrowserActivity : Activity() {
     companion object {
         const val EXTRA_TITLE = "title"
         const val EXTRA_START_VR = "start_vr"
+        const val EXTRA_URL = "url"
+        const val EXTRA_EDIT_HOME = "edit_home"
+        /** The VR browser picture: a 180° room (13 px per degree) with the page as an 80° × 45° screen in front. */
+        private const val PPD = 13f
+        private const val TW = 2340
+        private const val TH = 2340
+        private const val SCREEN_HALF_W = 40f
+        private const val SCREEN_HALF_H = 22.5f
+        private val OPTIC_LABELS = arrayOf(AppText.OPTICS_CINEMA, AppText.OPTICS_STEREO_H, AppText.OPTICS_STEREO_V,
+            AppText.OPTICS_STEREO_H_180, AppText.OPTICS_STEREO_V_180, AppText.OPTICS_SPHERICAL, AppText.WEB_OPTIC_360_TB, AppText.OPTICS_FISHEYE_H)
+        /** Name of an optic, with its "Óptica" menu number when it has one. */
+        fun opticLabel(projection: Int, layout: Int): String {
+            val i = BrowserOptics.choiceIndex(projection, layout)
+            val name = if (i >= 0) OPTIC_LABELS[i].text() else projection.toString()
+            val mode = OpticsModes.index(projection, layout)
+            return if (mode >= 0) (mode + 1).toString() + " · " + name else name
+        }
         const val HOME = "https://www.google.com/"
         const val W = 1280
         const val H = 720
-        const val BAR = 60
+        const val BAR = 84
         const val KB_TOP = 330
         private const val MAX_HISTORY = 200
         private val VIDEO_EXTENSIONS = listOf(".mp4", ".webm", ".mkv", ".m3u8", ".mpd", ".mov", ".m4v")
@@ -137,7 +158,7 @@ class BrowserActivity : Activity() {
             val lower = url.lowercase()
             if (!lower.startsWith("http")) return false
             val path = Uri.parse(url).path?.lowercase() ?: lower
-            return VIDEO_EXTENSIONS.any { path.endsWith(it) } || lower.contains(".m3u8?") || lower.contains(".mpd?")
+            return VIDEO_EXTENSIONS.any { path.endsWith(it) } || lower.contains(".m3u8") || lower.contains(".mpd")
         }
     }
 
@@ -161,7 +182,7 @@ class BrowserActivity : Activity() {
         tool("←", AppText.WEB_BACK.text()) { if (web.canGoBack()) web.goBack() }
         tool("→", AppText.WEB_FORWARD.text()) { if (web.canGoForward()) web.goForward() }
         tool("⟳", AppText.WEB_RELOAD.text()) { web.reload() }
-        tool("⌂", AppText.WEB_HOME.text()) { load(HOME) }
+        tool("⌂", AppText.WEB_HOME.text()) { load(BrowserPrefs.home(this)) }
         address = EditText(this).apply {
             hint = AppText.WEB_ADDRESS_HINT.text(); isSingleLine = true
             setTextColor(UiStyle.TEXT); setHintTextColor(UiStyle.MUTED); setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
@@ -191,9 +212,14 @@ class BrowserActivity : Activity() {
         root.addView(phoneUi, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
         setupWeb()
-        load(savedInstanceState?.getString("url") ?: prefs.getString("last_url", null) ?: HOME)
         startedInVr = intent.getBooleanExtra(EXTRA_START_VR, false)
-        if (startedInVr) root.post { if (!isFinishing) enterVr() }
+        load(savedInstanceState?.getString("url") ?: intent.getStringExtra(EXTRA_URL)
+            ?: (if (startedInVr) BrowserPrefs.home(this) else prefs.getString("last_url", null) ?: BrowserPrefs.home(this)))
+        if (startedInVr) root.post {
+            if (isFinishing) return@post
+            enterVr()
+            if (intent.getBooleanExtra(EXTRA_EDIT_HOME, false) && savedInstanceState == null) openKeyboard(true)
+        }
     }
 
     private fun button(label: String, action: () -> Unit) = Button(this).apply {
@@ -217,6 +243,7 @@ class BrowserActivity : Activity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             javaScriptCanOpenWindowsAutomatically = false
         }
+        web.addJavascriptInterface(DetectBridge(), "CineVRDetect")
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         web.webViewClient = object : WebViewClient() {
@@ -233,13 +260,15 @@ class BrowserActivity : Activity() {
                 return true
             }
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                if (url != currentPage) { currentPage = url; detected.clear(); updateVideosButton() }
+                if (url != currentPage) { currentPage = url; detected.clear(); toastItem = null; toastUntil = 0L; updateVideosButton() }
+                injectHook()
                 address.setText(url); updateFavoriteButton()
             }
             override fun onPageFinished(view: WebView, url: String) {
                 address.setText(url); updateFavoriteButton()
                 prefs.edit().putString("last_url", url).apply()
                 addHistory(view.title ?: url, url)
+                injectHook()
                 scanPage()
             }
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -263,6 +292,12 @@ class BrowserActivity : Activity() {
                 phoneUi.visibility = View.GONE
             }
             override fun onHideCustomView() { hideFullscreen() }
+            override fun onReceivedIcon(view: WebView, icon: Bitmap) {
+                val url = view.url ?: return
+                val copy = runCatching { icon.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return
+                iconCache.remove(BrowserPrefs.host(url))
+                Thread { BrowserPrefs.saveIcon(this@BrowserActivity, url, copy) }.start()
+            }
         }
         web.setDownloadListener { url, _, _, mimetype, _ ->
             if (mimetype?.startsWith("video/") == true || isVideoUrl(url) || mimetype == "application/vnd.apple.mpegurl" || mimetype == "application/x-mpegurl") {
@@ -294,9 +329,13 @@ class BrowserActivity : Activity() {
         override fun run() { if (!isFinishing) { scanPage(); handler.postDelayed(this, 2500) } }
     }
 
-    /** <video> / <source> addresses the page set directly (blob: streams cannot be opened outside the page). */
+    /** <video> / <source> / data-src addresses the page set directly (blob: streams cannot be opened outside the page). */
     private fun scanPage() {
-        val js = "(function(){var r=[];document.querySelectorAll('video,video source,audio source').forEach(function(v){var s=v.currentSrc||v.src;if(s&&s.indexOf('blob:')!=0)r.push(s)});return JSON.stringify(r)})()"
+        val js = """(function(){var r=[];var m=/\.(mp4|webm|mkv|m3u8|mpd|mov|m4v)(\?|#|$)/i;
+document.querySelectorAll('video,video source,audio source,source[src]').forEach(function(v){var s=v.currentSrc||v.src;if(s&&s.indexOf('blob:')!=0)r.push(s)});
+['data-src','data-video','data-video-src','data-hls','data-mp4'].forEach(function(a){document.querySelectorAll('['+a+']').forEach(function(e){var s=e.getAttribute(a);if(s&&m.test(s)){try{r.push(new URL(s,location.href).href)}catch(x){}}})});
+return JSON.stringify(r.slice(0,80))})()"""
+        injectHook()
         runCatching {
             web.evaluateJavascript(js) { result ->
                 val list = runCatching { JSONArray(JSONArray("[" + result + "]").getString(0)) }.getOrNull() ?: return@evaluateJavascript
@@ -306,6 +345,34 @@ class BrowserActivity : Activity() {
                 }
             }
         }
+    }
+
+    /** Hooks fetch / XMLHttpRequest (HLS / DASH / MP4 requests) and the page's own video "play" events. */
+    private fun injectHook() {
+        val js = """(function(){if(window.__cinevr)return;window.__cinevr=1;
+var m=/\.m3u8|\.mpd|\.mp4(\?|#|$)/i;
+function R(u,k){try{if(!u)return;u=String(u);if(u.indexOf('blob:')==0&&k!='playing')return;if(u.indexOf('blob:')!=0)u=new URL(u,location.href).href;CineVRDetect.report(u,k)}catch(e){}}
+var F=window.fetch;if(F){window.fetch=function(i){try{var u=(typeof i=='string')?i:(i&&i.url);if(u&&m.test(u))R(u,'xhr')}catch(e){}return F.apply(this,arguments)}}
+var O=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(me,u){try{if(u&&m.test(String(u)))R(u,'xhr')}catch(e){}return O.apply(this,arguments)};
+document.addEventListener('play',function(e){var v=e.target;if(v&&v.tagName=='VIDEO')R(v.currentSrc||v.src||'','playing')},true)})()"""
+        runCatching { web.evaluateJavascript(js, null) }
+    }
+
+    private inner class DetectBridge {
+        @JavascriptInterface
+        fun report(url: String?, kind: String?) {
+            val address = url ?: return
+            handler.post { if (!isDestroyed) onReported(address, kind ?: "") }
+        }
+    }
+
+    private fun onReported(url: String, kind: String) {
+        if (kind == "playing") {
+            if (url.startsWith("http") && url != web.url) addDetected(url, web.url, WebHeaders.guessMime(url))
+            val item = detected[url] ?: detected.values.lastOrNull { val m = WebHeaders.guessMime(it.url) ?: it.mime
+                m == androidx.media3.common.MimeTypes.APPLICATION_M3U8 || m == androidx.media3.common.MimeTypes.APPLICATION_MPD } ?: detected.values.lastOrNull()
+            if (vrMode) { toastItem = item; toastUntil = SystemClock.uptimeMillis() + 12000 }
+        } else if (url.startsWith("http")) addDetected(url, web.url, WebHeaders.guessMime(url))
     }
 
     private fun addDetected(url: String, referer: String?, mime: String?) {
@@ -338,16 +405,43 @@ class BrowserActivity : Activity() {
             .setNegativeButton(AppText.CANCEL.text(), null).show()
     }
 
-    /** Hands the video to the player with Referer, User-Agent and cookies of this page. */
-    private fun play(item: Detected) {
+    /**
+     * Hands the video to the player with Referer, User-Agent and cookies of this page, and the optic
+     * guessed from its address / title (or the one the user picked). From the VR home the player opens
+     * on top of the browser, so leaving the player comes back to this same page.
+     */
+    private fun play(item: Detected, chosen: IntArray? = null) {
+        if (chosen == null && BrowserPrefs.askOptics(this)) {
+            if (vrMode) { opticItem = item; videoPanelOpen = false; favPanelOpen = false; keyboardOpen = false } else phoneOpticDialog(item)
+            return
+        }
         val headers = LinkedHashMap<String, String>()
         headers["Referer"] = item.referer
         headers["User-Agent"] = web.settings.userAgentString
         CookieManager.getInstance().getCookie(item.url)?.takeIf { it.isNotEmpty() }?.let { headers["Cookie"] = it }
         WebHeaders.save(this, item.url, headers, item.mime ?: WebHeaders.guessMime(item.url))
         val title = (item.title.takeIf { it.isNotBlank() && !it.startsWith("http") } ?: Uri.parse(item.url).lastPathSegment ?: AppText.WEB_LINK.text())
-        setResult(RESULT_OK, Intent().setData(Uri.parse(item.url)).putExtra(EXTRA_TITLE, title))
+        val optic = chosen ?: BrowserOptics.pick(item.url, item.title, web.title, Uri.parse(item.url).lastPathSegment)
+        val uri = Uri.parse(item.url)
+        toastItem = null; opticItem = null
+        if (vrMode && startedInVr) {
+            runCatching { web.evaluateJavascript("document.querySelectorAll('video').forEach(function(v){try{v.pause()}catch(e){}})", null) }
+            startActivity(Intent(this, MainActivity::class.java).setData(uri).putExtra(VrMenuActivity.EXTRA_VR_MENU, true)
+                .putExtra(VrMenuActivity.EXTRA_TITLE, title).putExtra(VrMenuActivity.EXTRA_PROJECTION, optic[0])
+                .putExtra(VrMenuActivity.EXTRA_LAYOUT, optic[1]).putExtra(VrMenuActivity.EXTRA_FORCE_OPTIC, chosen != null))
+            return
+        }
+        setResult(RESULT_OK, Intent().setData(uri).putExtra(EXTRA_TITLE, title).putExtra(VrMenuActivity.EXTRA_PROJECTION, optic[0])
+            .putExtra(VrMenuActivity.EXTRA_LAYOUT, optic[1]).putExtra(VrMenuActivity.EXTRA_FORCE_OPTIC, chosen != null))
         finish()
+    }
+
+    private fun phoneOpticDialog(item: Detected) {
+        val auto = BrowserOptics.pick(item.url, item.title, web.title, Uri.parse(item.url).lastPathSegment)
+        val labels = listOf(AppText.WEB_OPTIC_AUTO.text(opticLabel(auto[0], auto[1]))) + BrowserOptics.CHOICES.map { opticLabel(it[0], it[1]) }
+        AlertDialog.Builder(this).setTitle(AppText.WEB_CHOOSE_OPTICS.text())
+            .setItems(labels.toTypedArray()) { _, which -> play(item, if (which == 0) auto.copyOf() else BrowserOptics.CHOICES[which - 1].copyOf()) }
+            .setNegativeButton(AppText.CANCEL.text(), null).show()
     }
 
     private fun load(url: String) {
@@ -382,22 +476,28 @@ class BrowserActivity : Activity() {
         favoriteButton.text = if (fav) "★" else "☆"
         favoriteButton.contentDescription = if (fav) AppText.WEB_REMOVE_FAVORITE.text() else AppText.WEB_ADD_FAVORITE.text()
     }
+    private fun useCurrentAsHome() {
+        val url = web.url?.takeIf { it.startsWith("http") } ?: return
+        BrowserPrefs.setHome(this, url)
+        if (vrMode) flash(AppText.WEB_HOME_SAVED.text()) else Toast.makeText(this, AppText.WEB_HOME_SAVED.text(), Toast.LENGTH_SHORT).show()
+    }
+
     private fun toggleFavorite() {
         val url = web.url ?: return
         val list = readList("favorites")
         if (list.any { it.second == url }) {
             list.removeAll { it.second == url }
-            Toast.makeText(this, AppText.WEB_FAVORITE_REMOVED.text(), Toast.LENGTH_SHORT).show()
+            if (vrMode) flash(AppText.WEB_FAVORITE_REMOVED.text()) else Toast.makeText(this, AppText.WEB_FAVORITE_REMOVED.text(), Toast.LENGTH_SHORT).show()
         } else {
             list.add(0, (web.title ?: url) to url)
-            Toast.makeText(this, AppText.WEB_FAVORITE_ADDED.text(), Toast.LENGTH_SHORT).show()
+            if (vrMode) flash(AppText.WEB_FAVORITE_ADDED.text()) else Toast.makeText(this, AppText.WEB_FAVORITE_ADDED.text(), Toast.LENGTH_SHORT).show()
         }
         writeList("favorites", list); updateFavoriteButton()
     }
     private fun showMenu() {
         AlertDialog.Builder(this).setItems(arrayOf(AppText.WEB_FAVORITES.text(), AppText.WEB_HISTORY.text(),
-            AppText.WEB_DETECTED_VIDEOS.text(detected.size), AppText.WEB_VIEW_IN_GLASSES.text())) { _, which ->
-            when (which) { 0 -> showFavorites(); 1 -> showHistory(); 2 -> showDetected(); else -> enterVr() }
+            AppText.WEB_DETECTED_VIDEOS.text(detected.size), AppText.WEB_VIEW_IN_GLASSES.text(), AppText.WEB_USE_CURRENT_PAGE.text())) { _, which ->
+            when (which) { 0 -> showFavorites(); 1 -> showHistory(); 2 -> showDetected(); 3 -> enterVr(); else -> useCurrentAsHome() }
         }.show()
     }
     private fun showFavorites() {
@@ -431,7 +531,7 @@ class BrowserActivity : Activity() {
     }
 
     // ---------- VR mode ----------
-    private fun loadVrSettings(): RenderSettings = VrSettingsLoader.load(this, VideoProjection.CINEMA_WORLD, 2, W, H)
+    private fun loadVrSettings(): RenderSettings = VrSettingsLoader.load(this, 180, 2, TW, TH)
 
     private fun enterVr() {
         if (vrMode) return
@@ -449,8 +549,15 @@ class BrowserActivity : Activity() {
             root.addView(created, FrameLayout.LayoutParams(-1, -1))
         }
         view.vrRenderer.settings = loadVrSettings()
-        view.vrRenderer.videoWidth = W
-        view.vrRenderer.videoHeight = H
+        view.vrRenderer.videoWidth = TW
+        view.vrRenderer.videoHeight = TH
+        if (room == null && !roomPainting) {
+            roomPainting = true
+            Thread {
+                val painted = runCatching { paintRoom() }.getOrNull()
+                handler.post { roomPainting = false; if (isDestroyed) painted?.recycle() else { room = painted; fullDraws = 4 } }
+            }.start()
+        }
         toolbar.visibility = View.GONE; progress.visibility = View.GONE
         web.layoutParams = FrameLayout.LayoutParams(W, H - BAR, Gravity.TOP or Gravity.START)
         view.visibility = View.VISIBLE
@@ -467,7 +574,8 @@ class BrowserActivity : Activity() {
     }
 
     private fun attachSurface(output: VideoOutput) {
-        output.texture.setDefaultBufferSize(W, H)
+        output.texture.setDefaultBufferSize(TW, TH)
+        fullDraws = 4
         vrSurface = output.surface
     }
 
@@ -501,19 +609,21 @@ class BrowserActivity : Activity() {
         }
     }
 
-    /** With no joystick use for 2.5 s the pointer follows the head; holding it still clicks (gaze click). */
+    /**
+     * With no joystick use for 2.5 s the pointer follows the head over the page screen (80° × 45° in
+     * front); holding it still clicks (gaze click). Tilting the viewer up is "back".
+     */
     private fun headCursor(now: Long) {
         val headTracker = tracker ?: return
         HeadPose.read(headTracker, headPose)
         if (tiltBack.update(headPose[1], now)) { vrBack(); return }
         if (now - lastManualMove >= 2500) {
-            val screen = OpticsModes.screen(VideoProjection.CINEMA_WORLD, 2, W, H)
-            val halfW = screen[0]; val halfH = screen[1]; val radius = screen[2]
-            val x = W / 2f + (Math.toRadians(headPose[0].toDouble()).toFloat() * radius / halfW) * W / 2f
-            val y = H / 2f - (radius * Math.tan(Math.toRadians(headPose[1].toDouble())).toFloat() / halfH) * H / 2f
-            cursorX = x.coerceIn(0f, W - 1f); cursorY = y.coerceIn(0f, H - 1f)
-        }
-        if (dwellMs <= 0) { dwellProgress = 0f; return }
+            val yaw = headPose[0]; val pitch = headPose[1]
+            gazeOnScreen = abs(yaw) <= SCREEN_HALF_W + 1.5f && abs(pitch) <= SCREEN_HALF_H + 1.5f
+            cursorX = ((yaw + SCREEN_HALF_W) / (2 * SCREEN_HALF_W) * W).coerceIn(0f, W - 1f)
+            cursorY = ((SCREEN_HALF_H - pitch) / (2 * SCREEN_HALF_H) * H).coerceIn(0f, H - 1f)
+        } else gazeOnScreen = true
+        if (dwellMs <= 0 || !gazeOnScreen) { dwellProgress = 0f; if (!gazeOnScreen) dwellFired = true; return }
         val moved = Math.hypot((cursorX - dwellX).toDouble(), (cursorY - dwellY).toDouble())
         if (moved > (if (dwellFired) 40.0 else 14.0)) { dwellX = cursorX; dwellY = cursorY; dwellSince = now; dwellFired = false }
         if (dwellFired) { dwellProgress = 0f; return }
@@ -536,64 +646,136 @@ class BrowserActivity : Activity() {
         cursorX = (cursorX + dx * speed * dt).coerceIn(0f, W - 1f)
         val nextY = cursorY + dy * speed * dt
         // Pushing past the top or bottom edge scrolls the page.
-        if (!keyboardOpen && !videoPanelOpen && ((nextY > H - 1 && dy > 0) || (nextY < BAR && cursorY <= BAR && dy < 0 && nextY < 0))) {
+        if (!keyboardOpen && !videoPanelOpen && !favPanelOpen && opticItem == null && ((nextY > H - 1 && dy > 0) || (nextY < BAR && cursorY <= BAR && dy < 0 && nextY < 0))) {
             web.scrollBy(0, (dy * 900 * dt).toInt())
         }
         cursorY = nextY.coerceIn(0f, H - 1f)
     }
 
+    // ---------- VR drawing (neon room + page screen) ----------
+    private var room: Bitmap? = null
+    private var roomPainting = false
+    private var fullDraws = 0
+    private var pageBitmap: Bitmap? = null
+    private var gazeOnScreen = true
+    private var toastItem: Detected? = null
+    private var toastUntil = 0L
+    private var opticItem: Detected? = null
+    private var favPanelOpen = false
+    private var favPage = 0
+    private var pinMode = false
+    private var keyboardHome = false
+    private var flashText: String? = null
+    private var flashUntil = 0L
+    private val iconCache = HashMap<String, Bitmap?>()
+    private val filterPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    private val screenRect = RectF((90f - SCREEN_HALF_W) * PPD, (90f - SCREEN_HALF_H) * PPD, (90f + SCREEN_HALF_W) * PPD, (90f + SCREEN_HALF_H) * PPD)
+
+    private fun flash(message: String) { flashText = message; flashUntil = SystemClock.uptimeMillis() + 2500 }
+
+    /** The 180° neon room with a glowing frame where the page screen sits. */
+    private fun paintRoom(): Bitmap {
+        val bmp = NeonRoom.paint(TW, TH, PPD, 180f, 62f)
+        val c = Canvas(bmp)
+        val frame = RectF(screenRect.left - 10f, screenRect.top - 10f, screenRect.right + 10f, screenRect.bottom + 10f)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.BLACK }
+        c.drawRect(frame, p)
+        NeonRoom.neon(c, Path().apply { addRoundRect(frame, 14f, 14f, Path.Direction.CW) }, NeonRoom.CYAN, 4f)
+        return bmp
+    }
+
     private fun drawFrame() {
         val surface = vrSurface ?: return
-        val canvas = try { surface.lockCanvas(null) } catch (_: Exception) { return } ?: return
+        val page = pageBitmap ?: Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888).also { pageBitmap = it }
+        val pc = Canvas(page)
         try {
-            canvas.drawColor(Color.WHITE)
-            canvas.save(); canvas.translate(0f, BAR.toFloat())
-            canvas.clipRect(0, 0, W, H - BAR)
-            web.draw(canvas)
-            canvas.restore()
-            drawBar(canvas)
-            if (keyboardOpen) drawKeyboard(canvas)
-            if (videoPanelOpen) drawVideoPanel(canvas)
-            drawCursor(canvas)
+            pc.drawColor(Color.WHITE)
+            pc.save(); pc.translate(0f, BAR.toFloat())
+            pc.clipRect(0, 0, W, H - BAR)
+            web.draw(pc)
+            pc.restore()
+            drawBar(pc)
+            if (keyboardOpen) drawKeyboard(pc)
+            if (videoPanelOpen) drawVideoPanel(pc)
+            if (favPanelOpen) drawFavPanel(pc)
+            if (opticItem != null) drawOpticPanel(pc)
+            drawToast(pc)
+            drawFlash(pc)
+            if (gazeOnScreen) drawCursor(pc)
+        } catch (_: Exception) {}
+        val requested = Rect(screenRect.left.toInt() - 2, screenRect.top.toInt() - 2, screenRect.right.toInt() + 2, screenRect.bottom.toInt() + 2)
+        val dirty = Rect(requested)
+        val canvas = try { surface.lockCanvas(if (fullDraws > 0) null else dirty) } catch (_: Exception) { return } ?: return
+        try {
+            if (fullDraws > 0 || dirty.width() > requested.width() || dirty.height() > requested.height()) {
+                val bg = room
+                if (bg != null) canvas.drawBitmap(bg, 0f, 0f, null) else canvas.drawColor(Color.BLACK)
+                if (fullDraws > 0) fullDraws--
+            }
+            canvas.drawBitmap(page, null, screenRect, filterPaint)
         } catch (_: Exception) {
         } finally {
             runCatching { surface.unlockCanvasAndPost(canvas) }
         }
     }
 
-    private data class Hit(val rect: RectF, val label: String, val action: () -> Unit)
+    private data class Hit(val rect: RectF, val label: String, val color: Int = NeonRoom.CYAN, val action: () -> Unit)
+
+    private fun exitLabel() = if (startedInVr) AppText.VRM_MENU.text() else AppText.WEB_EXIT_VR.text()
 
     private fun barButtons(): List<Hit> {
         val list = mutableListOf<Hit>()
         var x = 0f
-        fun add(width: Float, label: String, action: () -> Unit) { list.add(Hit(RectF(x + 3, 4f, x + width - 3, BAR - 4f), label, action)); x += width }
-        add(70f, "◀") { if (web.canGoBack()) web.goBack() }
-        add(70f, "▶") { if (web.canGoForward()) web.goForward() }
-        add(70f, "⟳") { web.reload() }
-        add(70f, "⌂") { load(HOME) }
-        add(470f, web.url ?: "") { openKeyboard() }
-        add(80f, "⌨") { if (keyboardOpen) keyboardOpen = false else openKeyboard() }
-        add(250f, AppText.WEB_DETECTED_VIDEOS.text(detected.size)) { videoPanelOpen = !videoPanelOpen; keyboardOpen = false }
-        add(W - x, AppText.WEB_EXIT_VR.text()) { exitVr() }
+        fun add(width: Float, label: String, color: Int, action: () -> Unit) { list.add(Hit(RectF(x + 4, 8f, x + width - 4, BAR - 8f), label, color, action)); x += width }
+        add(84f, "◀", NeonRoom.CYAN) { if (web.canGoBack()) web.goBack() }
+        add(84f, "▶", NeonRoom.CYAN) { if (web.canGoForward()) web.goForward() }
+        add(84f, "⟳", NeonRoom.CYAN) { web.reload() }
+        add(84f, "⌂", NeonRoom.LIME) { load(BrowserPrefs.home(this)) }
+        add(330f, BrowserPrefs.host(web.url ?: ""), NeonRoom.VIOLET) { openKeyboard(false) }
+        add(84f, if (isFavorite(web.url)) "★" else "☆", NeonRoom.ORANGE) { toggleFavorite() }
+        add(180f, AppText.WEB_FAVORITES.text(), NeonRoom.MAGENTA) { favPanelOpen = !favPanelOpen; videoPanelOpen = false; keyboardOpen = false; opticItem = null }
+        add(190f, AppText.WEB_DETECTED_VIDEOS.text(detected.size), NeonRoom.LIME) { videoPanelOpen = !videoPanelOpen; keyboardOpen = false; favPanelOpen = false; opticItem = null }
+        add(W - x, exitLabel(), NeonRoom.VIOLET) { exitVr() }
         return list
     }
 
-    private fun drawButton(canvas: Canvas, hit: Hit, size: Float, color: Int = 0xFF1B2B56.toInt(), textColor: Int = Color.WHITE) {
-        val hover = hit.rect.contains(cursorX, cursorY)
+    private fun hovered(rect: RectF) = gazeOnScreen && rect.contains(cursorX, cursorY)
+
+    private fun drawButton(canvas: Canvas, hit: Hit, size: Float) {
+        val hover = hovered(hit.rect)
+        val color = hit.color
+        paint.style = Paint.Style.FILL; paint.maskFilter = null
+        paint.color = if (hover) (color and 0x00FFFFFF) or 0x45000000 else 0xF00A0A14.toInt()
+        canvas.drawRoundRect(hit.rect, 14f, 14f, paint)
+        paint.style = Paint.Style.STROKE
+        if (hover) {
+            paint.maskFilter = BlurMaskFilter(10f, BlurMaskFilter.Blur.NORMAL); paint.strokeWidth = 9f; paint.color = color
+            canvas.drawRoundRect(hit.rect, 14f, 14f, paint); paint.maskFilter = null
+        }
+        paint.strokeWidth = if (hover) 4f else 2f
+        paint.color = if (hover) color else (color and 0x00FFFFFF) or 0x99000000.toInt()
+        canvas.drawRoundRect(hit.rect, 14f, 14f, paint)
         paint.style = Paint.Style.FILL
-        paint.color = if (hover) 0xFF3A5FA8.toInt() else color
-        canvas.drawRoundRect(hit.rect, 10f, 10f, paint)
-        paint.color = textColor; paint.textSize = size; paint.textAlign = Paint.Align.CENTER
+        paint.color = if (hover) color else Color.WHITE; paint.textSize = size; paint.textAlign = Paint.Align.CENTER
         var text = hit.label
         while (text.length > 3 && paint.measureText(text) > hit.rect.width() - 16) text = text.dropLast(2)
         if (text != hit.label) text = text.dropLast(1) + "…"
         canvas.drawText(text, hit.rect.centerX(), hit.rect.centerY() + size * .35f, paint)
     }
 
+    private fun panelBackground(canvas: Canvas, rect: RectF, color: Int) {
+        paint.style = Paint.Style.FILL; paint.maskFilter = null; paint.color = 0xF2050509.toInt()
+        canvas.drawRoundRect(rect, 20f, 20f, paint)
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 3f; paint.color = color
+        canvas.drawRoundRect(rect, 20f, 20f, paint)
+        paint.style = Paint.Style.FILL
+    }
+
     private fun drawBar(canvas: Canvas) {
-        paint.style = Paint.Style.FILL; paint.color = 0xFF071126.toInt()
+        paint.style = Paint.Style.FILL; paint.maskFilter = null; paint.color = 0xFF05050A.toInt()
         canvas.drawRect(0f, 0f, W.toFloat(), BAR.toFloat(), paint)
-        for (hit in barButtons()) drawButton(canvas, hit, if (hit.label.length <= 2) 30f else 22f)
+        paint.color = NeonRoom.MAGENTA; canvas.drawRect(0f, BAR - 3f, W.toFloat(), BAR.toFloat(), paint)
+        for (hit in barButtons()) drawButton(canvas, hit, if (hit.label.length <= 2) 36f else 26f)
     }
 
     private val keyRows = listOf("1234567890", "qwertyuiop", "asdfghjklñ", "zxcvbnm.-/")
@@ -607,31 +789,49 @@ class BrowserActivity : Activity() {
             row.forEachIndexed { i, c -> list.add(Hit(RectF(i * width + 3, y, (i + 1) * width - 3, y + rowHeight - 6), c.toString()) { keyboardText += c }) }
             y += rowHeight
         }
-        val specials = listOf<Pair<String, () -> Unit>>(
-            "⌫" to { keyboardText = keyboardText.dropLast(1) },
-            AppText.WEB_SPACE.text() to { keyboardText += " " },
-            ".com" to { keyboardText += ".com" },
-            ":" to { keyboardText += ":" },
-            AppText.WEB_GO.text() to { keyboardOpen = false; load(toUrl(keyboardText)) },
-            AppText.WEB_CLOSE.text() to { keyboardOpen = false })
+        val specials = listOf<Triple<String, Int, () -> Unit>>(
+            Triple("⌫", NeonRoom.ORANGE) { keyboardText = keyboardText.dropLast(1) },
+            Triple(AppText.WEB_SPACE.text(), NeonRoom.CYAN) { keyboardText += " " },
+            Triple(".com", NeonRoom.CYAN) { keyboardText += ".com" },
+            Triple(":", NeonRoom.CYAN) { keyboardText += ":" },
+            Triple(AppText.WEB_GO.text(), NeonRoom.LIME) { submitKeyboard() },
+            Triple(AppText.WEB_CLOSE.text(), NeonRoom.VIOLET) { keyboardOpen = false; keyboardHome = false })
         val weights = floatArrayOf(1f, 2.4f, 1.2f, .7f, 1.3f, 1.4f)
         val unit = W / weights.sum()
         var x = 0f
-        specials.forEachIndexed { i, (label, action) ->
+        specials.forEachIndexed { i, (label, color, action) ->
             val w = unit * weights[i]
-            list.add(Hit(RectF(x + 3, y, x + w - 3, H - 4f), label, action)); x += w
+            list.add(Hit(RectF(x + 3, y, x + w - 3, H - 4f), label, color, action)); x += w
         }
         return list
     }
 
-    private fun openKeyboard() { keyboardText = web.url ?: ""; keyboardOpen = true; videoPanelOpen = false }
+    private fun submitKeyboard() {
+        keyboardOpen = false
+        val url = toUrl(keyboardText)
+        if (keyboardHome) {
+            keyboardHome = false
+            BrowserPrefs.setHome(this, url)
+            flash(AppText.WEB_HOME_SAVED.text())
+        }
+        load(url)
+    }
+
+    private fun openKeyboard(home: Boolean) {
+        keyboardHome = home
+        keyboardText = if (home) BrowserPrefs.home(this) else web.url ?: ""
+        keyboardOpen = true; videoPanelOpen = false; favPanelOpen = false; opticItem = null
+    }
 
     private fun drawKeyboard(canvas: Canvas) {
-        paint.style = Paint.Style.FILL; paint.color = 0xF0101C3A.toInt()
-        canvas.drawRect(0f, KB_TOP.toFloat(), W.toFloat(), H.toFloat(), paint)
-        paint.color = Color.WHITE
+        panelBackground(canvas, RectF(0f, KB_TOP.toFloat(), W.toFloat(), H.toFloat()), if (keyboardHome) NeonRoom.LIME else NeonRoom.CYAN)
+        if (keyboardHome) {
+            paint.color = NeonRoom.LIME; paint.textSize = 24f; paint.textAlign = Paint.Align.CENTER
+            canvas.drawText(AppText.WEB_EDIT_HOME_HINT.text(), W / 2f, KB_TOP - 14f, paint)
+        }
+        paint.color = 0xFF14141F.toInt()
         canvas.drawRoundRect(RectF(8f, KB_TOP + 8f, W - 8f, KB_TOP + 62f), 10f, 10f, paint)
-        paint.color = Color.BLACK; paint.textSize = 26f; paint.textAlign = Paint.Align.LEFT
+        paint.color = Color.WHITE; paint.textSize = 26f; paint.textAlign = Paint.Align.LEFT
         var shown = keyboardText + "▏"
         while (shown.length > 1 && paint.measureText(shown) > W - 40) shown = shown.drop(1)
         canvas.drawText(shown, 20f, KB_TOP + 44f, paint)
@@ -642,28 +842,170 @@ class BrowserActivity : Activity() {
         val items = detected.values.toList().asReversed().take(7)
         val list = mutableListOf<Hit>()
         var y = BAR + 20f
-        for (item in items) { list.add(Hit(RectF(140f, y, W - 140f, y + 56f), label(item)) { videoPanelOpen = false; play(item) }); y += 62f }
-        list.add(Hit(RectF(140f, y, W - 140f, y + 56f), if (items.isEmpty()) AppText.WEB_CLOSE.text() + " · " + AppText.WEB_DETECTED_VIDEOS.text(0) else AppText.WEB_CLOSE.text()) { videoPanelOpen = false })
+        for ((i, item) in items.withIndex()) {
+            list.add(Hit(RectF(140f, y, W - 140f, y + 64f), label(item), if (i % 2 == 0) NeonRoom.CYAN else NeonRoom.MAGENTA) { videoPanelOpen = false; play(item) }); y += 72f
+        }
+        list.add(Hit(RectF(140f, y, W - 140f, y + 64f), if (items.isEmpty()) AppText.WEB_CLOSE.text() + " · " + AppText.WEB_DETECTED_VIDEOS.text(0) else AppText.WEB_CLOSE.text(), NeonRoom.VIOLET) { videoPanelOpen = false })
         return list
     }
 
     private fun drawVideoPanel(canvas: Canvas) {
         val rows = videoRows()
-        paint.style = Paint.Style.FILL; paint.color = 0xF0101C3A.toInt()
-        canvas.drawRoundRect(RectF(120f, BAR + 6f, W - 120f, rows.last().rect.bottom + 14f), 16f, 16f, paint)
-        for (hit in rows) drawButton(canvas, hit, 22f)
+        panelBackground(canvas, RectF(120f, BAR + 6f, W - 120f, rows.last().rect.bottom + 14f), NeonRoom.LIME)
+        for (hit in rows) drawButton(canvas, hit, 24f)
+    }
+
+    // Favorites: a grid of neon tiles (4 × 2 per page) with the page icon, title and host.
+    private val favTileColors = intArrayOf(NeonRoom.CYAN, NeonRoom.MAGENTA, NeonRoom.LIME, NeonRoom.ORANGE, NeonRoom.VIOLET)
+
+    private fun favHits(): List<Hit> {
+        val list = mutableListOf<Hit>()
+        val favorites = readList("favorites")
+        val pages = max(1, (favorites.size + 7) / 8)
+        favPage = favPage.coerceIn(0, pages - 1)
+        val tileW = (W - 80f - 3 * 20f) / 4f; val tileH = 200f
+        for (slot in 0 until 8) {
+            val index = favPage * 8 + slot
+            val (title, url) = favorites.getOrNull(index) ?: break
+            val x = 40f + (slot % 4) * (tileW + 20f); val y = BAR + 24f + (slot / 4) * (tileH + 20f)
+            list.add(Hit(RectF(x, y, x + tileW, y + tileH), title.ifBlank { url }, favTileColors[index % favTileColors.size]) {
+                if (pinMode) {
+                    val count = BrowserPrefs.togglePin(this, title.ifBlank { BrowserPrefs.host(url) }, url)
+                    flash(when { count < 0 -> AppText.WEB_PIN_FULL.text(); BrowserPrefs.isPinned(this, url) -> AppText.WEB_PINNED.text(count); else -> AppText.WEB_UNPINNED.text() })
+                } else { favPanelOpen = false; load(url) }
+            })
+        }
+        val y = BAR + 24f + 2 * (tileH + 20f) + 6f
+        val buttons = listOf<Triple<String, Int, () -> Unit>>(
+            Triple(AppText.PREVIOUS.text(), NeonRoom.CYAN) { favPage = max(0, favPage - 1) },
+            Triple(AppText.NEXT.text(), NeonRoom.CYAN) { favPage = min(pages - 1, favPage + 1) },
+            Triple(if (pinMode) AppText.WEB_PIN_MODE_ON.text() else AppText.WEB_PIN_MODE.text(), NeonRoom.ORANGE) { pinMode = !pinMode },
+            Triple(AppText.WEB_USE_CURRENT_PAGE.text(), NeonRoom.LIME) { useCurrentAsHome() },
+            Triple(AppText.WEB_CLOSE.text(), NeonRoom.VIOLET) { favPanelOpen = false; pinMode = false })
+        val weights = floatArrayOf(1f, 1f, 1.9f, 1.9f, .9f)
+        val unit = (W - 80f) / weights.sum()
+        var x = 40f
+        buttons.forEachIndexed { i, (label, color, action) ->
+            val w = unit * weights[i]
+            list.add(Hit(RectF(x + 4, y, x + w - 4, min(H - 6f, y + 66f)), label, color, action)); x += w
+        }
+        return list
+    }
+
+    private fun favIcon(url: String): Bitmap? {
+        val host = BrowserPrefs.host(url)
+        if (!iconCache.containsKey(host)) iconCache[host] = BrowserPrefs.icon(this, url)
+        return iconCache[host]
+    }
+
+    private fun drawFavPanel(canvas: Canvas) {
+        val hits = favHits()
+        panelBackground(canvas, RectF(20f, BAR + 8f, W - 20f, H - 2f), NeonRoom.MAGENTA)
+        val favorites = readList("favorites")
+        if (favorites.isEmpty()) {
+            paint.color = Color.WHITE; paint.textSize = 30f; paint.textAlign = Paint.Align.CENTER
+            canvas.drawText(AppText.WEB_NO_FAVORITES.text(), W / 2f, BAR + 200f, paint)
+        }
+        val tiles = hits.size - 5
+        for ((i, hit) in hits.withIndex()) {
+            if (i >= tiles) { drawButton(canvas, hit, 24f); continue }
+            drawButton(canvas, hit.copy(label = ""), 10f)
+            val url = favorites[favPage * 8 + i].second
+            val r = hit.rect
+            val icon = favIcon(url)
+            val cx = r.centerX(); val cy = r.top + 62f
+            if (icon != null) canvas.drawBitmap(icon, null, RectF(cx - 32f, cy - 32f, cx + 32f, cy + 32f), filterPaint)
+            else {
+                paint.style = Paint.Style.STROKE; paint.strokeWidth = 3f; paint.color = hit.color
+                canvas.drawCircle(cx, cy, 34f, paint); paint.style = Paint.Style.FILL
+                paint.textSize = 36f; paint.textAlign = Paint.Align.CENTER
+                canvas.drawText(BrowserPrefs.host(url).take(1).uppercase(), cx, cy + 13f, paint)
+            }
+            if (BrowserPrefs.isPinned(this, url)) {
+                paint.color = NeonRoom.ORANGE; paint.textSize = 28f; paint.textAlign = Paint.Align.RIGHT
+                canvas.drawText("📌", r.right - 12f, r.top + 36f, paint)
+            }
+            paint.color = if (hovered(r)) hit.color else Color.WHITE; paint.textSize = 24f; paint.textAlign = Paint.Align.CENTER
+            canvas.drawText(ellipsize(hit.label, r.width() - 24f), cx, r.top + 135f, paint)
+            paint.color = 0xFF9A9AB8.toInt(); paint.textSize = 19f
+            canvas.drawText(ellipsize(BrowserPrefs.host(url), r.width() - 24f), cx, r.top + 170f, paint)
+        }
+    }
+
+    private fun ellipsize(text: String, width: Float): String {
+        if (paint.measureText(text) <= width) return text
+        var t = text
+        while (t.length > 1 && paint.measureText(t + "…") > width) t = t.dropLast(1)
+        return t + "…"
+    }
+
+    // Optic chooser shown before playing when "Preguntar óptica" is on.
+    private fun opticHits(): List<Hit> {
+        val item = opticItem ?: return emptyList()
+        val auto = BrowserOptics.pick(item.url, item.title, web.title, Uri.parse(item.url).lastPathSegment)
+        val list = mutableListOf<Hit>()
+        list.add(Hit(RectF(80f, BAR + 76f, W - 80f, BAR + 140f), AppText.WEB_OPTIC_AUTO.text(opticLabel(auto[0], auto[1])), NeonRoom.LIME) { play(item, auto.copyOf()) })
+        val colW = (W - 160f - 20f) / 2f
+        BrowserOptics.CHOICES.forEachIndexed { i, choice ->
+            val x = 80f + (i % 2) * (colW + 20f); val y = BAR + 156f + (i / 2) * 78f
+            list.add(Hit(RectF(x, y, x + colW, y + 66f), opticLabel(choice[0], choice[1]), favTileColors[i % favTileColors.size]) { play(item, choice.copyOf()) })
+        }
+        list.add(Hit(RectF(W / 2f - 160f, H - 76f, W / 2f + 160f, H - 12f), AppText.CANCEL.text(), NeonRoom.VIOLET) { opticItem = null })
+        return list
+    }
+
+    private fun drawOpticPanel(canvas: Canvas) {
+        panelBackground(canvas, RectF(50f, BAR + 8f, W - 50f, H - 4f), NeonRoom.CYAN)
+        paint.color = NeonRoom.CYAN; paint.textSize = 30f; paint.textAlign = Paint.Align.CENTER
+        canvas.drawText(AppText.WEB_CHOOSE_OPTICS.text(), W / 2f, BAR + 54f, paint)
+        for (hit in opticHits()) drawButton(canvas, hit, 24f)
+    }
+
+    // "Video detectado" toast when the page starts a video inline (it shows black in the glasses).
+    private fun toastHit(): Hit? {
+        if (SystemClock.uptimeMillis() > toastUntil || opticItem != null) return null
+        return Hit(RectF(200f, BAR + 14f, W - 200f, BAR + 92f), AppText.WEB_VIDEO_TOAST.text(), NeonRoom.MAGENTA) {
+            val item = toastItem
+            toastUntil = 0L
+            if (item != null) play(item) else { videoPanelOpen = true; favPanelOpen = false; keyboardOpen = false }
+        }
+    }
+
+    private fun drawToast(canvas: Canvas) {
+        val hit = toastHit() ?: return
+        paint.style = Paint.Style.FILL; paint.color = 0xF0100010.toInt()
+        canvas.drawRoundRect(hit.rect, 39f, 39f, paint)
+        paint.style = Paint.Style.STROKE; paint.maskFilter = BlurMaskFilter(14f, BlurMaskFilter.Blur.NORMAL)
+        paint.strokeWidth = 10f; paint.color = NeonRoom.MAGENTA; canvas.drawRoundRect(hit.rect, 39f, 39f, paint)
+        paint.maskFilter = null; paint.strokeWidth = if (hovered(hit.rect)) 5f else 3f; canvas.drawRoundRect(hit.rect, 39f, 39f, paint)
+        paint.style = Paint.Style.FILL; paint.color = Color.WHITE; paint.textSize = 28f; paint.textAlign = Paint.Align.CENTER
+        canvas.drawText(ellipsize(hit.label, hit.rect.width() - 40f), hit.rect.centerX(), hit.rect.centerY() + 10f, paint)
+    }
+
+    private fun drawFlash(canvas: Canvas) {
+        val text = flashText ?: return
+        if (SystemClock.uptimeMillis() > flashUntil) { flashText = null; return }
+        paint.textSize = 28f; paint.textAlign = Paint.Align.CENTER
+        val w = min(W - 80f, paint.measureText(text) + 60f)
+        val r = RectF(W / 2f - w / 2f, H - 90f, W / 2f + w / 2f, H - 30f)
+        paint.style = Paint.Style.FILL; paint.color = 0xF0050509.toInt(); canvas.drawRoundRect(r, 30f, 30f, paint)
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 3f; paint.color = NeonRoom.LIME; canvas.drawRoundRect(r, 30f, 30f, paint)
+        paint.style = Paint.Style.FILL; paint.color = Color.WHITE
+        canvas.drawText(ellipsize(text, w - 30f), r.centerX(), r.centerY() + 10f, paint)
     }
 
     private fun drawCursor(canvas: Canvas) {
-        paint.style = Paint.Style.FILL; paint.color = 0x88000000.toInt()
+        paint.style = Paint.Style.FILL; paint.maskFilter = null; paint.color = 0x88000000.toInt()
         canvas.drawCircle(cursorX, cursorY, 15f, paint)
-        paint.color = if (triggerHeld) 0xFF87D9FF.toInt() else Color.WHITE
+        paint.color = if (triggerHeld) NeonRoom.CYAN else Color.WHITE
         canvas.drawCircle(cursorX, cursorY, 11f, paint)
-        paint.color = 0xFF1B2B56.toInt()
+        paint.color = 0xFF05050A.toInt()
         canvas.drawCircle(cursorX, cursorY, 4f, paint)
         if (dwellProgress > 0f) {
-            paint.style = Paint.Style.STROKE; paint.strokeWidth = 4f; paint.color = 0xFF00F0FF.toInt()
-            canvas.drawArc(RectF(cursorX - 22f, cursorY - 22f, cursorX + 22f, cursorY + 22f), -90f, 360f * dwellProgress, false, paint)
+            paint.style = Paint.Style.STROKE; paint.strokeWidth = 5f; paint.color = 0x55FFFFFF
+            canvas.drawCircle(cursorX, cursorY, 24f, paint)
+            paint.color = NeonRoom.CYAN
+            canvas.drawArc(RectF(cursorX - 24f, cursorY - 24f, cursorX + 24f, cursorY + 24f), -90f, 360f * dwellProgress, false, paint)
             paint.style = Paint.Style.FILL
         }
     }
@@ -672,13 +1014,16 @@ class BrowserActivity : Activity() {
     private fun click() {
         if (!vrMode) return
         val hits = when {
-            videoPanelOpen -> videoRows()
+            opticItem != null -> opticHits()
+            favPanelOpen && cursorY >= BAR -> favHits()
+            videoPanelOpen && cursorY >= BAR -> videoRows()
             keyboardOpen && cursorY >= KB_TOP -> keyboardKeys()
             cursorY < BAR -> barButtons()
             else -> null
         }
         if (hits != null) { hits.firstOrNull { it.rect.contains(cursorX, cursorY) }?.action?.invoke(); return }
-        if (keyboardOpen) { keyboardOpen = false; return }
+        toastHit()?.let { if (it.rect.contains(cursorX, cursorY)) { it.action(); return } }
+        if (keyboardOpen) { keyboardOpen = false; keyboardHome = false; return }
         val x = cursorX; val y = cursorY - BAR
         val down = SystemClock.uptimeMillis()
         touch(MotionEvent.ACTION_DOWN, x, y, down)
@@ -705,8 +1050,10 @@ class BrowserActivity : Activity() {
 
     private fun vrBack() {
         when {
+            opticItem != null -> opticItem = null
+            favPanelOpen -> favPanelOpen = false
             videoPanelOpen -> videoPanelOpen = false
-            keyboardOpen -> keyboardOpen = false
+            keyboardOpen -> { keyboardOpen = false; keyboardHome = false }
             web.canGoBack() -> web.goBack()
             else -> exitVr()
         }
@@ -730,7 +1077,7 @@ class BrowserActivity : Activity() {
         if (code in MENU_KEYS) {
             if (fresh) { menuDownAt = SystemClock.uptimeMillis(); menuLongDone = false }
             else if (event.action == KeyEvent.ACTION_UP) {
-                if (!menuLongDone) { if (keyboardOpen) keyboardOpen = false else openKeyboard() }
+                if (!menuLongDone) { if (keyboardOpen) keyboardOpen = false else openKeyboard(false) }
                 menuDownAt = 0
             }
             return true

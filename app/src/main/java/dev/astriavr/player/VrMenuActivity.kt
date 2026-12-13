@@ -71,6 +71,8 @@ class VrMenuActivity : Activity() {
     private val thumbOwner = Any()
     private var triggerDown = false
     private var menuDownAt = 0L
+    private var pinned: List<Pair<String, String>> = emptyList()
+    private var pinIcons: List<Bitmap?> = emptyList()
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textAlign = Paint.Align.CENTER; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
@@ -125,6 +127,8 @@ class VrMenuActivity : Activity() {
         tracker.setGyroEnabled(true)
         tracker.start()
         if (screen == Screen.VIDEOS) loadVideos()
+        pinned = BrowserPrefs.pinned(this)
+        pinIcons = pinned.map { BrowserPrefs.icon(this, it.second) }
         dirty = true
         running = true
         handler.removeCallbacks(loop); handler.post(loop)
@@ -220,6 +224,11 @@ class VrMenuActivity : Activity() {
             ID_IPD_DOWN, ID_IPD_UP -> { VrSettingsLoader.stepIpd(this, if (id == ID_IPD_UP) 1 else -1); applySettings() }
             ID_CALIBRATE -> { toastFlash(AppText.VRM_PICK_HINT.text()); startActivity(phoneIntent().putExtra(EXTRA_OPEN, "settings")) }
             ID_PHONE -> startActivity(phoneIntent())
+            ID_HOME -> startActivity(Intent(this, BrowserActivity::class.java).putExtra(BrowserActivity.EXTRA_START_VR, true).putExtra(BrowserActivity.EXTRA_EDIT_HOME, true))
+            ID_ASK -> BrowserPrefs.setAskOptics(this, !BrowserPrefs.askOptics(this))
+            in ID_PIN until ID_PIN + BrowserPrefs.MAX_PINNED -> pinned.getOrNull(id - ID_PIN)?.let {
+                startActivity(Intent(this, BrowserActivity::class.java).putExtra(BrowserActivity.EXTRA_START_VR, true).putExtra(BrowserActivity.EXTRA_URL, it.second))
+            }
             else -> if (id >= ID_VIDEO) videos.getOrNull(id - ID_VIDEO)?.let { play(Uri.parse(it.uri), it.name, null) }
         }
         dirty = true
@@ -384,7 +393,26 @@ class VrMenuActivity : Activity() {
             drawIcon(c, kind, ex(yaw), ey(1f), size * PPD / 2f, if (on) color else Color.WHITE, on)
             if (on) glowText(c, labels[id] ?: "", yaw, -9.5f, 2.6f, color)
         }
-        glowText(c, AppText.VRM_TAP_HINT.text(), 0f, -19f, 1.7f, 0xFF8A8AA8.toInt(), glow = false)
+        // Favorites pinned from the browser: extra neon tiles under the panel.
+        for ((i, pin) in pinned.withIndex()) {
+            val yaw = (i - (pinned.size - 1) / 2f) * 22f
+            val id = ID_PIN + i
+            val on = hovered == id
+            val color = ICON_COLORS[(i + 2) % ICON_COLORS.size]
+            val r = rect(yaw, -19f, if (on) 21f else 20f, if (on) 7.6f else 7f)
+            hits += Hit(id, rect(yaw, -19f, 20f, 7f), color)
+            paint.style = Paint.Style.FILL; paint.maskFilter = null; paint.color = if (on) (color and 0x00FFFFFF) or 0x40000000 else 0xD00A0A14.toInt()
+            c.drawRoundRect(r, 30f, 30f, paint)
+            outline(c, r, if (on) color else (color and 0x00FFFFFF) or 0x99000000.toInt(), if (on) 5f else 2.5f, on)
+            val iconBox = RectF(r.left + 12f, r.centerY() - 24f, r.left + 60f, r.centerY() + 24f)
+            val icon = pinIcons.getOrNull(i)
+            if (icon != null) c.drawBitmap(icon, null, iconBox, Paint(Paint.FILTER_BITMAP_FLAG))
+            else { text.textSize = 34f; text.color = color; c.drawText(BrowserPrefs.host(pin.second).take(1).uppercase(), iconBox.centerX(), iconBox.centerY() + 12f, text) }
+            text.textSize = 2f * PPD; text.color = if (on) color else Color.WHITE
+            val label = TextUtils.ellipsize(pin.first, android.text.TextPaint(text), r.width() - 90f, TextUtils.TruncateAt.END).toString()
+            c.drawText(label, (iconBox.right + r.right) / 2f, r.centerY() + 7f, text)
+        }
+        glowText(c, AppText.VRM_TAP_HINT.text(), 0f, if (pinned.isEmpty()) -19f else -27f, 1.7f, 0xFF8A8AA8.toInt(), glow = false)
     }
 
     private fun drawTutorial(c: Canvas) {
@@ -445,19 +473,21 @@ class VrMenuActivity : Activity() {
     }
 
     private fun drawSettings(c: Canvas) {
-        glowText(c, AppText.SETTINGS.text() + " VR", 0f, 23f, 4f, VIOLET)
-        panel(c, 0f, -1f, 66f, 42f, VIOLET)
+        glowText(c, AppText.SETTINGS.text() + " VR", 0f, 26f, 4f, VIOLET)
+        panel(c, 0f, -3f, 70f, 54f, VIOLET)
         val dwell = gaze.dwell()
         val dwellText = if (dwell <= 0) AppText.VRM_GAZE_OFF.text() else AppText.VRM_SECONDS.text(trimSeconds(dwell))
-        button(c, ID_DWELL, 0f, 14f, 56f, 6f, AppText.VRM_GAZE_CLICK.text(dwellText), CYAN)
-        button(c, ID_PROFILE, 0f, 6.5f, 56f, 6f, AppText.VRM_PROFILE.text(currentProfile().title.text()), MAGENTA)
-        button(c, ID_IPD_DOWN, -23f, -1f, 10f, 6f, "−", LIME)
+        button(c, ID_DWELL, 0f, 19f, 60f, 5.2f, AppText.VRM_GAZE_CLICK.text(dwellText), CYAN)
+        button(c, ID_PROFILE, 0f, 13f, 60f, 5.2f, AppText.VRM_PROFILE.text(currentProfile().title.text()), MAGENTA)
+        button(c, ID_IPD_DOWN, -25f, 7f, 10f, 5.2f, "−", LIME)
         val ipd = VrSettingsLoader.load(this, 360, 2, TW, TH).ipdCm
-        glowText(c, AppText.VRM_IPD.text(String.format(java.util.Locale.US, "%.1f", ipd)), 0f, -2f, 2.3f, Color.WHITE, glow = false)
-        button(c, ID_IPD_UP, 23f, -1f, 10f, 6f, "+", LIME)
-        button(c, ID_CALIBRATE, 0f, -8.5f, 56f, 6f, AppText.VRM_CALIBRATE.text(), ORANGE)
-        button(c, ID_PHONE, 0f, -16f, 56f, 6f, AppText.VRM_PHONE_MODE.text(), CYAN)
-        button(c, ID_BACK, 0f, -26f, 20f, 6f, AppText.VRM_BACK.text(), VIOLET)
+        glowText(c, AppText.VRM_IPD.text(String.format(java.util.Locale.US, "%.1f", ipd)), 0f, 7f, 2.2f, Color.WHITE, glow = false)
+        button(c, ID_IPD_UP, 25f, 7f, 10f, 5.2f, "+", LIME)
+        button(c, ID_HOME, 0f, 1f, 60f, 5.2f, AppText.WEB_HOME_PAGE_VALUE.text(BrowserPrefs.host(BrowserPrefs.home(this))), ORANGE)
+        button(c, ID_ASK, 0f, -5f, 60f, 5.2f, AppText.WEB_ASK_OPTICS_VALUE.text(if (BrowserPrefs.askOptics(this)) AppText.VRM_YES.text() else AppText.VRM_NO.text()), CYAN)
+        button(c, ID_CALIBRATE, 0f, -11f, 60f, 5.2f, AppText.VRM_CALIBRATE.text(), ORANGE)
+        button(c, ID_PHONE, 0f, -17f, 60f, 5.2f, AppText.VRM_PHONE_MODE.text(), MAGENTA)
+        button(c, ID_BACK, 0f, -25.5f, 20f, 5.5f, AppText.VRM_BACK.text(), VIOLET)
     }
 
     private fun trimSeconds(ms: Long): String = if (ms % 1000 == 0L) (ms / 1000).toString() else String.format(java.util.Locale.US, "%.1f", ms / 1000f)
@@ -586,91 +616,17 @@ class VrMenuActivity : Activity() {
 
     private fun blend(a: Int, b: Int): Int = Color.rgb((Color.red(a) + Color.red(b)) / 2, (Color.green(a) + Color.green(b)) / 2, (Color.blue(a) + Color.blue(b)) / 2)
 
-    /** The neon room: black, Tron grid floor, synthwave sun, wireframe mountains, floating shapes. Painted once. */
-    private fun paintBackground(): Bitmap {
-        val bmp = Bitmap.createBitmap(TW, TH, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        c.drawColor(Color.BLACK)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        // stars
-        val random = java.util.Random(7)
-        p.style = Paint.Style.FILL
-        repeat(420) {
-            val yaw = random.nextFloat() * 360f - 180f; val pitch = 3f + random.nextFloat() * 80f
-            p.color = if (random.nextBoolean()) 0x557B4DFF else 0x4400F0FF
-            c.drawCircle(ex(yaw), ey(pitch), 1.5f + random.nextFloat() * 2.5f, p)
-        }
-        // horizon glow
-        p.shader = android.graphics.LinearGradient(0f, ey(6f), 0f, ey(-3f), intArrayOf(0x00FF2BD6, 0x66FF2BD6, 0x00FF2BD6), floatArrayOf(0f, .62f, 1f), android.graphics.Shader.TileMode.CLAMP)
-        c.drawRect(0f, ey(6f), TW.toFloat(), ey(-3f), p); p.shader = null
-        // synthwave sun behind the user (left-back) with stripes
-        val sx = ex(-150f); val sy = ey(4f); val sr = 13f * PPD
-        p.shader = android.graphics.LinearGradient(0f, sy - sr, 0f, sy, intArrayOf(0xFFFFB000.toInt(), 0xFFFF2BD6.toInt()), null, android.graphics.Shader.TileMode.CLAMP)
-        c.save(); c.clipRect(sx - sr, sy - sr, sx + sr, ey(0f))
-        val sun = Path().apply { addCircle(sx, sy, sr, Path.Direction.CW) }
-        var stripeY = sy - sr * .25f; var gap = 6f
-        while (stripeY < sy) { sun.addRect(sx - sr, stripeY, sx + sr, stripeY + gap, Path.Direction.CCW); stripeY += gap * 3.2f; gap += 3f }
-        sun.fillType = Path.FillType.EVEN_ODD
-        p.maskFilter = BlurMaskFilter(30f, BlurMaskFilter.Blur.SOLID); c.drawPath(sun, p); p.maskFilter = null
-        c.restore(); p.shader = null
-        // wireframe mountains along the horizon
-        fun mountains(color: Int, seed: Long, height: Float) {
-            val r = java.util.Random(seed); val path = Path(); var yaw = -180f
-            path.moveTo(ex(yaw), ey(0f))
-            while (yaw < 180f) { yaw += 4f + r.nextFloat() * 6f; path.lineTo(ex(min(yaw, 180f)), ey(if (r.nextInt(3) == 0) 0.4f else r.nextFloat() * height)) }
-            neon(c, path, color, 3f)
-        }
-        mountains(0xFF7B2BFF.toInt(), 3, 7f)
-        mountains(0xFFB026FF.toInt(), 11, 4f)
-        // grid floor: rings at fixed distances become horizontal lines, rays become vertical lines
-        val eye = 1.6
-        for (d in doubleArrayOf(1.2, 1.7, 2.3, 3.0, 4.0, 5.3, 7.0, 9.5, 13.0, 18.0, 26.0, 40.0)) {
-            val pitch = -Math.toDegrees(atan(eye / d)).toFloat()
-            val alpha = (255 * (0.35 + 0.65 * min(1.0, 3.0 / d))).toInt().coerceIn(60, 255)
-            val path = Path().apply { moveTo(0f, ey(pitch)); lineTo(TW.toFloat(), ey(pitch)) }
-            neon(c, path, (alpha shl 24) or 0x00F0FF, 3f)
-        }
-        var ray = -180f
-        while (ray <= 180f) {
-            val path = Path().apply { moveTo(ex(ray), ey(-Math.toDegrees(atan(eye / 45.0)).toFloat())); lineTo(ex(ray), TH.toFloat()) }
-            neon(c, path, 0xCC00F0FF.toInt(), 2.5f)
-            ray += 10f
-        }
-        neon(c, Path().apply { moveTo(0f, ey(0f)); lineTo(TW.toFloat(), ey(0f)) }, 0xFFFF2BD6.toInt(), 4f)
-        // floating neon shapes, away from the menu panel
-        data class Shape(val yaw: Float, val pitch: Float, val kind: Int, val color: Int, val size: Float)
-        val shapes = listOf(
-            Shape(-62f, 26f, 0, MAGENTA, 5f), Shape(58f, 30f, 1, LIME, 4.5f), Shape(-35f, 44f, 2, ORANGE, 3.5f),
-            Shape(30f, 48f, 3, VIOLET, 4f), Shape(95f, 18f, 0, CYAN, 6f), Shape(-100f, 15f, 1, ORANGE, 5f),
-            Shape(140f, 34f, 2, MAGENTA, 6f), Shape(-120f, 40f, 3, LIME, 4f), Shape(175f, 20f, 1, VIOLET, 5f),
-            Shape(0f, 55f, 2, CYAN, 3f), Shape(78f, 52f, 3, ORANGE, 3f), Shape(-80f, 58f, 0, VIOLET, 3.5f))
-        for (s in shapes) {
-            val x = ex(s.yaw); val y = ey(s.pitch); val r = s.size * PPD / 2f
-            val path = Path()
-            when (s.kind) {
-                0 -> { path.moveTo(x, y - r); path.lineTo(x + r * .87f, y + r * .5f); path.lineTo(x - r * .87f, y + r * .5f); path.close() }
-                1 -> { path.moveTo(x, y - r); path.lineTo(x + r * .7f, y); path.lineTo(x, y + r); path.lineTo(x - r * .7f, y); path.close() }
-                2 -> path.addCircle(x, y, r * .8f, Path.Direction.CW)
-                else -> { path.addRect(x - r * .6f, y - r * .6f, x + r * .6f, y + r * .6f, Path.Direction.CW); path.moveTo(x - r * .6f, y - r * .6f); path.lineTo(x - r * .2f, y - r); path.lineTo(x + r, y - r); path.lineTo(x + r * .6f, y - r * .6f); path.moveTo(x + r, y - r); path.lineTo(x + r, y + r * .2f); path.lineTo(x + r * .6f, y + r * .6f) }
-            }
-            neon(c, path, s.color, 3.5f)
-        }
-        return bmp
-    }
-
-    private fun neon(c: Canvas, path: Path, color: Int, width: Float) {
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
-        val alpha = Color.alpha(color)
-        p.maskFilter = BlurMaskFilter(width * 4f, BlurMaskFilter.Blur.NORMAL); p.strokeWidth = width * 3f
-        p.color = (color and 0x00FFFFFF) or ((alpha * 2 / 3) shl 24); c.drawPath(path, p)
-        p.maskFilter = null; p.strokeWidth = width; p.color = color; c.drawPath(path, p)
-    }
+    private fun paintBackground(): Bitmap = NeonRoom.paint(TW, TH, PPD, 360f, -150f)
 
     companion object {
         const val EXTRA_VR_MENU = "cinevr.vr_menu"
         const val EXTRA_TITLE = "cinevr.title"
         const val EXTRA_PROJECTION = "cinevr.projection"
         const val EXTRA_OPEN = "cinevr.open"
+        const val EXTRA_LAYOUT = "cinevr.layout"
+        /** The optic was picked by hand: use it even when the video already has a saved one. */
+        const val EXTRA_FORCE_OPTIC = "cinevr.force_optic"
+        private const val ID_HOME = 26; private const val ID_ASK = 27; private const val ID_PIN = 900
         private const val TW = 3600; private const val TH = 1800; private const val PPD = 10f
         private const val PER_PAGE = 7
         private const val REQ_PHOTO = 31; private const val REQ_BROWSER = 32
